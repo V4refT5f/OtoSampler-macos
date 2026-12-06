@@ -32,11 +32,10 @@ public:
     struct AutoSetup
     {
         int  root = 60;           // detected root key (60 when the sample is not pitched / is played by the sampler)
-        bool flatten = false;     // Pitch Flatten on for pitched voice-like samples
     };
 
     // ---- message thread ----
-    // autoOptimize = true: after the analysis, Root Key / Pitch Flatten / Normalize / Start / Loop are set to fit the new sample
+    // autoOptimize = true: after the analysis, Root Key / Start / Loop are set (Normalize and Pitch Flatten are left as they are) to fit the new sample
     // (used for samples chosen by the user; project restore keeps the saved settings)
     void loadSampleFromFile (const juce::File&, bool autoOptimize = false);
     void loadSampleFromMemory (std::shared_ptr<juce::MemoryBlock>, juce::String path, juce::String name, bool autoOptimize = false);

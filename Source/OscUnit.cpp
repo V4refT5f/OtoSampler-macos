@@ -46,14 +46,14 @@ int detectRootFromSource (const SampleSource& s)
 }
 
 // Settings that fit this sample. Voice-like samples (the additive engine is used) get their root key from the
-// detected pitch and Pitch Flatten, so that every key plays the same note. Other samples keep C4 as the root key.
+// detected pitch. Other samples keep C4 as the root key. Normalize and Pitch Flatten are never changed here.
 OscUnit::AutoSetup makeAutoSetup (const SampleSource& s)
 {
     OscUnit::AutoSetup a;
     if (! s.samplerMode)
     {
         const int note = detectRootFromSource (s);
-        if (note >= 0) { a.root = note; a.flatten = true; }
+        if (note >= 0) a.root = note;
     }
     return a;
 }
@@ -309,8 +309,6 @@ void OscUnit::applyAutoSetup (const AutoSetup& a)
         }
     };
     setPlain (ids::root, (float) a.root);
-    setPlain (ids::flatten, a.flatten ? 1.f : 0.f);
-    setPlain (ids::normalize, 1.f);     // loudest level without clipping
     setPlain (ids::start, 0.f);         // positions of the previous sample do not fit the new one
     setPlain (ids::loopOn, 0.f);
 }
