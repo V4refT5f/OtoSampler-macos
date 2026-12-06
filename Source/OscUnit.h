@@ -13,7 +13,7 @@ namespace oto
 class OscUnit : private juce::AudioProcessorValueTreeState::Listener
 {
 public:
-    static constexpr int kNumVoices = 16;
+    static constexpr int kNumVoices = 32;   // every unison voice takes one slot
 
     // Everything needed to put the same sample into another OSC (the decoded source is shared, not copied)
     struct SampleRef
@@ -28,9 +28,18 @@ public:
 
     int index() const noexcept { return idx; }
 
+    // Settings chosen from the analysis of a freshly loaded sample (applied on the message thread by timerTick)
+    struct AutoSetup
+    {
+        int  root = 60;           // detected root key (60 when the sample is not pitched / is played by the sampler)
+        bool flatten = false;     // Pitch Flatten on for pitched voice-like samples
+    };
+
     // ---- message thread ----
-    void loadSampleFromFile (const juce::File&);
-    void loadSampleFromMemory (std::shared_ptr<juce::MemoryBlock>, juce::String path, juce::String name);
+    // autoOptimize = true: after the analysis, Root Key / Pitch Flatten / Normalize / Start / Loop are set to fit the new sample
+    // (used for samples chosen by the user; project restore keeps the saved settings)
+    void loadSampleFromFile (const juce::File&, bool autoOptimize = false);
+    void loadSampleFromMemory (std::shared_ptr<juce::MemoryBlock>, juce::String path, juce::String name, bool autoOptimize = false);
     void loadSampleShared (const SampleRef&);
     void clearSample();
     SampleRef getSampleRef() const;
@@ -53,6 +62,7 @@ public:
     // ---- audio thread ----
     void prepare (double sampleRate);
     void setEnabled (bool);
+    bool isOn() const noexcept { return pOscOn->load() > 0.5f; }   // the OSC power switch
     void beginBlock();
     void handleMidi (const juce::MidiMessage&);
     void render (juce::AudioBuffer<float>&, int start, int num);
@@ -67,9 +77,11 @@ private:
     void publish (std::shared_ptr<const SampleData>, bool newSource);
     void rebuildFiltered();
     void enforceStartLimit();
+    void applyAutoSetup (const AutoSetup&);
 
     void readParams();
     void noteOn (int note, float vel);
+    int  findSlot (std::uint64_t currentSerial);
     void noteOff (int note);
     void killAll();
 
@@ -84,17 +96,19 @@ private:
     double hostSr = 44100.0;
     std::uint64_t serialCounter = 0;
     int lastVoice = -1, lastNote = 60;
-    bool hasLast = false, pedalDown = false, enabled = true;
+    bool hasLast = false, pedalDown = false, enabled = true, wasOn = true;
     float bendNorm = 0.f, bendRangeSt = 2.f;
+    int uniVoices = 1;
+    float uniDetuneCents = 0.f;
     bool monoMode = false;
     int seenSourceVersion = -1;
     std::atomic<unsigned> previewOn { 0 }, previewOff { 0 };
     unsigned seenPreviewOn = 0, seenPreviewOff = 0;
 
-    std::atomic<float> *pVolume, *pPitch, *pFine, *pRoot, *pNormalize, *pStart, *pVelocity,
+    std::atomic<float> *pOscOn, *pVolume, *pPitch, *pFine, *pRoot, *pNormalize, *pStart, *pVelocity,
         *pLoopOn, *pLoopStart, *pLoopEnd, *pLoopXfade, *pFormant, *pSpeed, *pFlatten, *pDenoise,
         *pAttack, *pDecay, *pSustain, *pRelease, *pVibRate, *pVibDepth, *pVibDelay,
-        *pGlide, *pMono, *pBend, *pPreOn, *pPreHp, *pPreLp;
+        *pGlide, *pMono, *pBend, *pPreOn, *pPreHp, *pPreLp, *pUniVoices, *pUniDetune;
 
     // published sample (the audio thread reads the raw pointer only)
     mutable juce::CriticalSection lock;
@@ -102,6 +116,8 @@ private:
     std::shared_ptr<const SampleSource> currentSource;
     std::shared_ptr<juce::MemoryBlock> rawFile;
     juce::String samplePath, sampleName;
+    AutoSetup pendingAuto;
+    bool hasPendingAuto = false;
     struct Retired { std::shared_ptr<const SampleData> d; juce::uint32 t; };
     std::vector<Retired> graveyard;
     std::atomic<const SampleData*> audioData { nullptr };

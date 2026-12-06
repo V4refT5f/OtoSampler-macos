@@ -47,9 +47,10 @@ OtoEditor::OtoEditor (OtoProcessor& p)
     bar.onAdd = [this] { menu.hide(); doAdd(); };
     menu.onPick = [this] (int id)
     {
-        enum { kCopy = 1, kPaste, kDuplicate, kDelete };
+        enum { kCopy = 1, kPaste, kDuplicate, kDelete, kToggle };
         switch (id)
         {
+            case kToggle:    toggleOscOn (selected); break;
             case kCopy:      copyCurrent();      break;
             case kPaste:     pasteCurrent();     break;
             case kDuplicate: duplicateCurrent(); break;
@@ -66,6 +67,7 @@ OtoEditor::OtoEditor (OtoProcessor& p)
     kbBtn.setActive (kbVisible);
     keyboard.setVisible (kbVisible);
 
+    for (int i = 0; i < kMaxOsc; ++i) { lastOn[(size_t) i] = oscIsOn (i); bar.setOn (i, lastOn[(size_t) i]); }
     lastCount = proc.getOscCount();
     selectOsc (0);
 
@@ -164,6 +166,27 @@ void OtoEditor::selectOsc (int index)
     shownName = proc.osc (selected).getSampleName();
     bar.setState (count, selected);
     canvas.repaint();
+}
+
+bool OtoEditor::oscIsOn (int index) const
+{
+    auto* v = proc.apvts.getRawParameterValue (oto::oscParamId (oto::ids::oscOn, juce::jlimit (0, kMaxOsc - 1, index)));
+    return v == nullptr || v->load() > 0.5f;
+}
+
+// Power button of an OSC tab (also used by the tab menu)
+void OtoEditor::toggleOscOn (int index)
+{
+    if (index < 0 || index >= proc.getOscCount()) return;
+    const bool now = ! oscIsOn (index);
+    auto& rp = *proc.apvts.getParameter (oto::oscParamId (oto::ids::oscOn, index));
+    rp.beginChangeGesture();
+    rp.setValueNotifyingHost (now ? 1.f : 0.f);
+    rp.endChangeGesture();
+    lastOn[(size_t) index] = now;
+    bar.setOn (index, now);
+    flashStatus ("OSC " + juce::String (index + 1) + (now ? " on" : " off"));
+    canvas.repaint (0, 0, canvas.getWidth(), 64);
 }
 
 void OtoEditor::doAdd()
@@ -297,7 +320,7 @@ void OtoEditor::showOscMenu (int index, juce::Point<int> posInBar)
     selectOsc (index);
 
     const int count = proc.getOscCount();
-    enum { kCopy = 1, kPaste, kDuplicate, kDelete };
+    enum { kCopy = 1, kPaste, kDuplicate, kDelete, kToggle };
 #if JUCE_MAC
     const juce::String mod = "Cmd+";
 #else
@@ -305,7 +328,9 @@ void OtoEditor::showOscMenu (int index, juce::Point<int> posInBar)
 #endif
     using M = oto::ui::OscMenu;
     menu.show (canvas.getLocalBounds(), canvas.getLocalPoint (&bar, posInBar),
-               { M::entry (kCopy, "Copy", mod + "C", true),
+               { M::entry (kToggle, oscIsOn (index) ? "Turn Off" : "Turn On", "", true),
+                 M::divider(),
+                 M::entry (kCopy, "Copy", mod + "C", true),
                  M::entry (kPaste, "Paste", mod + "V", proc.hasClipboard()),
                  M::divider(),
                  M::entry (kDuplicate, "Duplicate", mod + "D", count < kMaxOsc),
@@ -320,6 +345,18 @@ void OtoEditor::timerCallback()
     {
         lastCount = count;
         selectOsc (selected);       // also handles a selection beyond the new count
+    }
+
+    // OSC power states (they can change by automation or by a preset as well)
+    {
+        bool changed = false;
+        for (int i = 0; i < kMaxOsc; ++i)
+        {
+            const bool v = oscIsOn (i);
+            bar.setOn (i, v);
+            if (v != lastOn[(size_t) i]) { lastOn[(size_t) i] = v; changed = true; }
+        }
+        if (changed) canvas.repaint (0, 0, canvas.getWidth(), 64);
     }
 
     stepFade();
@@ -434,14 +471,15 @@ void OtoEditor::paintCanvas (juce::Graphics& g)
     const int nameX = 290, nameR = openBtn.getX() - 12;
     g.setColour (Pl.onSurfaceVariant);
     g.setFont (font (13.5f));
-    g.drawText (shownName.isEmpty() ? juce::String ("OSC " + juce::String (selected + 1) + ": no sample loaded")
-                                    : "OSC " + juce::String (selected + 1) + ": " + shownName,
+    g.drawText ((shownName.isEmpty() ? juce::String ("OSC " + juce::String (selected + 1) + ": no sample loaded")
+                                     : "OSC " + juce::String (selected + 1) + ": " + shownName)
+                    + (oscIsOn (selected) ? juce::String() : juce::String ("   (off)")),
                 juce::Rectangle<int> (nameX, 10, juce::jmax (10, nameR - nameX), 48), juce::Justification::centredRight, true);
 
     // right side of the OSC bar: short status after a menu action, otherwise a hint
     {
         const bool showStatus = status.isNotEmpty() && juce::Time::getMillisecondCounter() < statusUntil;
-        const auto r = juce::Rectangle<int> (440, 62, juce::jmax (10, canvas.getWidth() - 440 - 20), 40);
+        const auto r = juce::Rectangle<int> (440, 62, juce::jmax (10, pages[(size_t) selected]->powerLeft() - 14 - 440), 40);
         g.setFont (font (12.5f, showStatus));
         g.setColour (showStatus ? Pl.primary : Pl.outline);
         g.drawText (showStatus ? status : juce::String ("Right-click an OSC tab, or Ctrl+C  Ctrl+V  Ctrl+D  Del"),
