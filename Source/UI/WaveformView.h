@@ -131,8 +131,13 @@ public:
                     + juce::String ((int) std::count (s.map.voiced.begin(), s.map.voiced.end(), (uint8_t) 1)) + " pitch marks"
                     + (viewSpan < 0.9999 ? "   zoom x" + juce::String (1.0 / viewSpan, viewSpan < 0.1 ? 0 : 1) : juce::String()),
                     getLocalBounds().withTrimmedLeft (16).withTrimmedBottom (4), juce::Justification::bottomLeft);
+#if JUCE_MAC
+        g.drawText (getWidth() >= 900 ? "S start   L / R loop   Cmd+click narrow loop + on   Click: set Start + play   Wheel: zoom   Shift+Wheel: scroll"
+                                      : "S start   L / R loop   Cmd+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16).withTrimmedBottom (4), juce::Justification::bottomRight);
+#else
         g.drawText (getWidth() >= 900 ? "S start   L / R loop   Ctrl+click narrow loop + on   Click: set Start + play   Wheel: zoom   Shift+Wheel: scroll"
                                       : "S start   L / R loop   Ctrl+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16).withTrimmedBottom (4), juce::Justification::bottomRight);
+#endif
     }
 
     void mouseMove (const juce::MouseEvent& e) override
