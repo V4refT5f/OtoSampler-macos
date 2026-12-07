@@ -26,9 +26,10 @@ public:
           kGlide (P (ids::glide), "Glide"), kBend (P (ids::bendRange), "Bend"),
           kDenoise (P (ids::denoise), "Denoise"),
           kHp (P (ids::preHp), "HP Cutoff"), kLp (P (ids::preLp), "LP Cutoff"),
+          kUniVoices (P (ids::uniVoices), "Voice"), kUniDetune (P (ids::uniDetune), "Detune"),
           swNormalize (P (ids::normalize), "Normalize"), swFormant (P (ids::formantHold), "Formant Hold"),
           swSpeed (P (ids::speedHold), "Speed Hold"), swFlatten (P (ids::flatten), "Pitch Flatten"), swLoop (P (ids::loopOn)),
-          swMono (P (ids::mono), "Mono"), swPre (P (ids::preOn)),
+          swMono (P (ids::mono), "Mono"), swPre (P (ids::preOn)), swOn (P (ids::oscOn), "OSC On"),
           filterView (P (ids::preOn), P (ids::preHp), P (ids::preLp))
     {
         setInterceptsMouseClicks (false, true);
@@ -36,13 +37,14 @@ public:
         for (juce::Component* c : std::initializer_list<juce::Component*> {
                  &wave, &autoRootBtn,
                  &kRoot, &kPitch, &kFine, &kVolume, &kStart, &kVel, &kA, &kD, &kS, &kR,
-                 &kXfade, &kVibRate, &kVibDepth, &kVibDelay, &kGlide, &kBend, &kDenoise, &kHp, &kLp,
-                 &swNormalize, &swFormant, &swSpeed, &swFlatten, &swLoop, &swMono, &swPre, &filterView })
+                 &kXfade, &kVibRate, &kVibDepth, &kVibDelay, &kGlide, &kBend, &kDenoise, &kHp, &kLp, &kUniVoices, &kUniDetune,
+                 &swNormalize, &swFormant, &swSpeed, &swFlatten, &swLoop, &swMono, &swPre, &swOn, &filterView })
             addAndMakeVisible (c);
 
         kStart.limitValue = [this] (float v) { return juce::jmin (v, proc.osc (idx).getStartLimit()); };
         kPitch.shiftStep = 12.f;     // Shift + turn = one octave per step
         kPitch.dragPixels = 480.f;   // range is -48..+48: keep 5 pixels per semitone
+        kUniVoices.dragPixels = 160.f;   // 1..8 voices: about 23 pixels per voice
 
         autoRootBtn.onClick = [this] { autoDetectRoot(); };
         wave.onClickEmpty = [this] { openFileChooser(); };
@@ -77,11 +79,11 @@ public:
                               {
                                   if (safe == nullptr) return;
                                   const auto f = fc.getResult();
-                                  if (f.existsAsFile()) safe->proc.osc (safe->idx).loadSampleFromFile (f);
+                                  if (f.existsAsFile()) safe->proc.osc (safe->idx).loadSampleFromFile (f, true);
                               });
     }
 
-    void loadFile (const juce::File& f) { proc.osc (idx).loadSampleFromFile (f); }
+    void loadFile (const juce::File& f) { proc.osc (idx).loadSampleFromFile (f, true); }
 
     void autoDetectRoot()
     {
@@ -102,6 +104,9 @@ public:
         const int M = 16, G = 8;
         wave.setBounds (M, 64 + kBarH, W - 2 * M, 176 + extra);
 
+        // OSC On: the same toggle as the others, at the right end of the OSC bar row (outside the tabs)
+        swOn.setBounds (W - M - swOn.getIdealWidth(), 62 + 20 - 14, swOn.getIdealWidth(), 28);
+
         const int rowA = 248 + kBarH + extra, rowB = 408 + kBarH + extra, rowH = 152;
         const int kw = Knob::kWidth;
         const int avail = W - 2 * M;
@@ -120,7 +125,7 @@ public:
             }
         };
         split (rowA, { 504, 344, 284 }, { &cSample, &cEnv, &cPlay });
-        split (rowB, { 170, 264, 184, 506 }, { &cLoop, &cVib, &cGlide, &cPre });
+        split (rowB, { 166, 264, 184, 184, 318 }, { &cLoop, &cVib, &cGlide, &cUni, &cPre });
 
         auto placeKnobs = [&] (juce::Rectangle<int> card, std::initializer_list<Knob*> ks)
         {
@@ -135,6 +140,7 @@ public:
         placeKnobs (cLoop, { &kXfade });
         placeKnobs (cVib, { &kVibRate, &kVibDepth, &kVibDelay });
         placeKnobs (cGlide, { &kGlide, &kBend });
+        placeKnobs (cUni, { &kUniVoices, &kUniDetune });
 
         int y = cPlay.getY() + 40;
         for (auto* s : { &swFormant, &swSpeed, &swFlatten })
@@ -156,6 +162,7 @@ public:
     }
 
     int cardsBottom() const { return cLoop.getBottom(); }
+    int powerLeft() const { return swOn.getX(); }     // left edge of the OSC On toggle (the hint text next to the tabs ends before it)
 
     void paint (juce::Graphics& g) override
     {
@@ -171,9 +178,10 @@ public:
         card (cSample, "Sample");
         card (cEnv, "Amp Envelope");
         card (cPlay, "Playback");
-        card (cLoop, "Sustain Loop");
+        card (cLoop, "Loop");
         card (cVib, "Vibrato");
         card (cGlide, "Glide");
+        card (cUni, "Unison");
         card (cPre, "Pre-filter");
     }
 
@@ -188,10 +196,11 @@ private:
     Knob kRoot, kPitch, kFine, kVolume, kStart, kVel;
     Knob kA, kD, kS, kR;
     Knob kXfade, kVibRate, kVibDepth, kVibDelay, kGlide, kBend, kHp, kLp, kDenoise;
-    ToggleSwitch swNormalize, swFormant, swSpeed, swFlatten, swLoop, swMono, swPre;
+    Knob kUniVoices, kUniDetune;
+    ToggleSwitch swNormalize, swFormant, swSpeed, swFlatten, swLoop, swMono, swPre, swOn;
     FilterView filterView;
 
-    juce::Rectangle<int> cSample, cEnv, cPlay, cLoop, cVib, cGlide, cPre;
+    juce::Rectangle<int> cSample, cEnv, cPlay, cLoop, cVib, cGlide, cUni, cPre;
     int lastVersion = -1;
     std::vector<float> playheadBuf;
     std::unique_ptr<juce::FileChooser> chooser;

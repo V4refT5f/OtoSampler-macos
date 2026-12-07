@@ -25,7 +25,7 @@ struct VoiceParams
     bool  formantHold = false;
     bool  speedHold = true;
     bool  flatten = false;      // Pitch Flattening: constant pitch (sample median) instead of the natural contour
-    float denoise = 0.f;        // 0..1, used with Formant Hold and Pitch Flatten
+    float denoise = 0.f;        // 0..1, applies in every mode
     float attackMs = 3.f, decayMs = 300.f, sustain = 1.f, releaseMs = 120.f;
     float vibRate = 5.5f, vibDepthCents = 0.f, vibDelayMs = 0.f;
     float glideMs = 0.f;
@@ -48,6 +48,13 @@ public:
     void release() noexcept { gated = false; pedalHeld = false; adsr.noteOff(); }
     void kill() noexcept { active = false; gated = false; pedalHeld = false; adsr.kill(); }
 
+    // Sampler engine or additive engine for this sample? Decided automatically when the sample is loaded
+    // (the sampler is used when the harmonic model explains little of it: chimes, drums, noise).
+    static bool usesSampler (const SampleData& d) noexcept
+    {
+        return ! d.hasAdditive() || d.source->samplerMode;
+    }
+
     bool isActive() const noexcept { return active; }
     bool isGated() const noexcept { return gated; }
     int  note() const noexcept { return note_; }
@@ -55,6 +62,11 @@ public:
     double sourcePosition() const noexcept { return a; }
     float currentPitch() const noexcept { return (float) note_ + glideOffset; }
     std::uint64_t serial() const noexcept { return serial_; }
+
+    // Unison: every note starts a group of voices that share one serial. Call right after start().
+    // detuneSemis: pitch offset of this voice, gain: level of this voice, follower: not the first voice of the group
+    void setUnison (float detuneSemisIn, float gainIn, bool followerIn) noexcept { detuneSemis = detuneSemisIn; uniGain = gainIn; follower = followerIn; }
+    bool isFollower() const noexcept { return follower; }
 
     // Adds into outL / outR (outR may be null = mono)
     void render (const SampleData& d, const VoiceParams& p, float bendSemis,
@@ -64,6 +76,9 @@ public:
     bool preview = false;       // started by right-click on the waveform (ignored by MIDI note-off)
 
 private:
+    // plain varispeed playback (Hermite interpolation) with the same envelope, loop, vibrato, glide and unison
+    void renderSampler (const SampleData& d, const VoiceParams& p, float bendSemis, float* outL, float* outR, int numSamples) noexcept;
+
     // partials of one channel at one source position (loop cross-fade and Denoise included)
     void evalAt (const AdditiveModel& M, const HarmonicChannel& hc, double pos, const EvalCfg& cfg,
                  const LoopInfo& L, float denoiseW, PartialSet& out) noexcept;
@@ -74,6 +89,8 @@ private:
     int note_ = 60;
     std::uint64_t serial_ = 0;
     float velocity = 1.f;
+    float detuneSemis = 0.f, uniGain = 1.f;
+    bool follower = false;
 
     double a = 0.0;                  // read position in source samples
     double theta = 0.0;              // phase of the output fundamental in cycles (0..1)

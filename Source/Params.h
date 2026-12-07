@@ -8,6 +8,10 @@ namespace oto
 // OSC2 and OSC3 use the same ids with the suffix _2 / _3.
 inline constexpr int kMaxOsc = 3;
 
+// Unison: most voices stacked per note, and the widest detune (cents) of the outermost voice
+inline constexpr int kMaxUnison = 8;
+inline constexpr float kMaxUniDetuneCents = 100.f;
+
 inline juce::String oscParamId (const char* base, int osc)
 {
     return osc <= 0 ? juce::String (base) : juce::String (base) + "_" + juce::String (osc + 1);
@@ -16,6 +20,7 @@ inline juce::String oscParamId (const char* base, int osc)
 
 namespace oto::ids
 {
+inline constexpr const char* oscOn = "oscOn";           // OSC power: off = silent (notes already sounding fade out)
 inline constexpr const char* volume = "volume";
 inline constexpr const char* pitch = "pitch";
 inline constexpr const char* fine = "fine";
@@ -51,20 +56,24 @@ inline constexpr const char* preOn = "preOn";
 inline constexpr const char* preHp = "preHp";
 inline constexpr const char* preLp = "preLp";
 
+inline constexpr const char* uniVoices = "uniVoices";
+inline constexpr const char* uniDetune = "uniDetune";
+
 inline constexpr const char* oscCount = "oscCount";   // global: how many OSCs are in use (1..kMaxOsc)
 }
 
 namespace oto
 {
 // Every per-OSC parameter (used by copy / paste / reset)
-inline const std::array<const char*, 28> kOscParamIds = {
-    ids::volume, ids::pitch, ids::fine, ids::root, ids::normalize, ids::start, ids::velocity,
+inline const std::array<const char*, 31> kOscParamIds = {
+    ids::oscOn, ids::volume, ids::pitch, ids::fine, ids::root, ids::normalize, ids::start, ids::velocity,
     ids::loopOn, ids::loopStart, ids::loopEnd, ids::loopXfade,
     ids::formantHold, ids::speedHold, ids::denoise, ids::flatten,
     ids::attack, ids::decay, ids::sustain, ids::release,
     ids::vibRate, ids::vibDepth, ids::vibDelay,
     ids::glide, ids::mono, ids::bendRange,
-    ids::preOn, ids::preHp, ids::preLp };
+    ids::preOn, ids::preHp, ids::preLp,
+    ids::uniVoices, ids::uniDetune };
 }
 
 namespace oto
@@ -133,6 +142,8 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 
     for (osc = 0; osc < kMaxOsc; ++osc)
     {
+        addBool (ids::oscOn, "On", true);
+
         // ---- sample ----
         addFloat (ids::volume, "Volume", { -60.f, 12.f, 0.1f }, 0.f,
                   [] (float v, int) { return v <= -59.9f ? String ("-inf dB") : String (v, 1) + " dB"; },
@@ -152,7 +163,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                   [] (float v, int) { return String (juce::roundToInt (v * 100.f)) + " %"; }, parsePct);
 
         // ---- sustain loop ----
-        addBool (ids::loopOn, "Sustain Loop", false);
+        addBool (ids::loopOn, "Loop", false);
         addFloat (ids::loopStart, "Loop Start", { 0.f, 1.f, 0.f }, 0.35f, fmtPct, parsePct);
         addFloat (ids::loopEnd, "Loop End", { 0.f, 1.f, 0.f }, 0.65f, fmtPct, parsePct);
         addFloat (ids::loopXfade, "Loop Xfade", { 1.f, 1000.f, 0.1f }, 40.f, fmtMsT, parseMsT, 80.f);
@@ -193,6 +204,12 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         auto parseHz = [] (const String& t) { auto s = t.trim().toLowerCase(); return s.contains ("k") ? s.getFloatValue() * 1000.f : s.getFloatValue(); };
         addFloat (ids::preHp, "Pre HP Cutoff", { 20.f, 20000.f, 1.f }, 20.f, fmtHz, parseHz, 600.f);
         addFloat (ids::preLp, "Pre LP Cutoff", { 20.f, 20000.f, 1.f }, 20000.f, fmtHz, parseHz, 3000.f);
+
+        // ---- unison ----
+        layout.add (std::make_unique<AudioParameterInt> (PID { oscParamId (ids::uniVoices, osc), 1 }, oscName ("Unison Voice"), 1, kMaxUnison, 1));
+        addFloat (ids::uniDetune, "Unison Detune", { 0.f, kMaxUniDetuneCents, 0.1f }, 20.f,
+                  [] (float v, int) { return String (v, 1) + " ct"; },
+                  [] (const String& t) { return t.getFloatValue(); });
 
     }
 

@@ -453,6 +453,56 @@ void convertPhases (const AdditiveModel& M, const std::vector<float>& ampRaw, co
 }
 }
 
+// How reliable is the harmonic model of each frame? Pitch Flatten moves the partials, and what the partials hold that is
+// not really periodic (breath, creak, a consonant that was taken for voiced) would then be heard as noise or bursts,
+// because the residual no longer cancels it. Measure the share of the partials against the residual and let Pitch
+// Flatten act only where the voice is clearly periodic.
+void computeFlatWeights (AdditiveModel& M, const AdditiveData& D, int N, double sr)
+{
+    const int F = M.numFrames, S = M.stride, nch = (int) D.ch.size();
+    M.flatW.assign ((size_t) F, 0.f);
+    if (nch == 0 || (int) D.residual.size() != nch) return;
+    std::vector<double> cum ((size_t) N + 1, 0.0);
+    for (int i = 0; i < N; ++i)
+    {
+        double e = 0.0;
+        for (int c = 0; c < nch; ++c) { const double v = (double) D.residual[(size_t) c][(size_t) i]; e += v * v; }
+        cum[(size_t) i + 1] = cum[(size_t) i] + e / (double) nch;
+    }
+    std::vector<float> raw ((size_t) F, 0.f);
+    for (int f = 0; f < F; ++f)
+    {
+        if (! M.voiced[(size_t) f]) continue;
+        const double tf = (double) f * (double) M.hop, T = 1.0 / std::max (1.0e-4, (double) M.f0[(size_t) f]);
+        const int a0 = std::max (0, (int) (tf - 1.5 * T)), a1 = std::min (N - 1, (int) (tf + 1.5 * T));
+        if (a1 <= a0) continue;
+        const double er = (cum[(size_t) a1 + 1] - cum[(size_t) a0]) / (double) (a1 - a0 + 1);
+        double eh = 0.0;
+        for (int c = 0; c < nch; ++c)
+            for (int j = 0; j < S; ++j) { const double a = (double) D.ch[(size_t) c].amp[(size_t) f * (size_t) S + (size_t) j]; eh += 0.5 * a * a; }
+        eh /= (double) nch;
+        const double pef = 10.0 * std::log10 ((eh + 1.0e-12) / (er + 1.0e-12));   // dB: clean voices 25..40, noise / creak < 10
+        const double x = std::clamp ((pef - 8.0) / 10.0, 0.0, 1.0);
+        raw[(size_t) f] = (float) (x * x * (3.0 - 2.0 * x));
+    }
+    // a frame may only be flattened when its neighbours are reliable too (minimum), then smooth in time
+    const int r1 = std::max (1, (int) std::lround (0.008 * sr / (double) M.hop));
+    const int r2 = std::max (1, (int) std::lround (0.015 * sr / (double) M.hop));
+    std::vector<float> mn ((size_t) F);
+    for (int f = 0; f < F; ++f)
+    {
+        float m = 1.f;
+        for (int k = std::max (0, f - r1); k <= std::min (F - 1, f + r1); ++k) m = std::min (m, raw[(size_t) k]);
+        mn[(size_t) f] = m;
+    }
+    for (int f = 0; f < F; ++f)
+    {
+        double s = 0.0; int n = 0;
+        for (int k = std::max (0, f - r2); k <= std::min (F - 1, f + r2); ++k) { s += (double) mn[(size_t) k]; ++n; }
+        M.flatW[(size_t) f] = (float) (s / (double) std::max (1, n));
+    }
+}
+
 std::shared_ptr<AdditiveModel> analyzeAdditive (const std::vector<std::vector<float>>& chans, double sr, const PitchMap& map)
 {
     auto M = std::make_shared<AdditiveModel>();
@@ -522,6 +572,7 @@ std::shared_ptr<AdditiveModel> analyzeAdditive (const std::vector<std::vector<fl
         r.resize ((size_t) N);
         for (int i = 0; i < N; ++i) r[(size_t) i] = chans[(size_t) c][(size_t) i] - synth[(size_t) i];
     }
+    computeFlatWeights (*M, *data, N, sr);
     return M;
 }
 

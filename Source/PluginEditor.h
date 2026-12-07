@@ -56,6 +56,8 @@ private:
     void timerCallback() override;
     void selectOsc (int index);
     void doAdd();
+    bool oscIsOn (int index) const;
+    void toggleOscOn (int index);
     void showOscMenu (int index, juce::Point<int> posInBar);
     void pollShortcuts();
     void copyCurrent();
@@ -87,6 +89,7 @@ private:
     oto::ui::OptionsPanel panel;
 
     int selected = 0, lastCount = -1;
+    std::array<bool, oto::kMaxOsc> lastOn { true, true, true };   // OSC power states last shown
     int startW = kBaseW, startH = kBaseH;
     bool kbVisible = false;   // the virtual keyboard is always hidden at start
     juce::String shownName;

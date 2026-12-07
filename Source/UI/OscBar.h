@@ -10,6 +10,7 @@ namespace oto::ui
 // Every movement uses the same springs as the knobs and switches: the selection pill slides between the tabs,
 // new tabs grow in, removed tabs shrink away and the Add pill glides to the next free slot.
 // The Add pill also has a spinning plus icon and a ripple.
+// A tab of an OSC that is switched off is dimmed (status only: the "OSC On" switch is a toggle at the right of the bar).
 class OscBar : public AnimatedBase
 {
 public:
@@ -29,6 +30,14 @@ public:
         selected = juce::jlimit (0, count - 1, newSelected);
         if (firstState) { firstState = false; snapAll(); repaint(); }
         else wake();
+    }
+
+    void setOn (int i, bool v)
+    {
+        if (i < 0 || i >= kMaxOsc || on[(size_t) i] == v) return;
+        on[(size_t) i] = v;
+        if (firstState) onMix[(size_t) i].snap (v ? 1.f : 0.f);
+        wake();
     }
 
     void paint (juce::Graphics& g) override
@@ -53,7 +62,9 @@ public:
             const auto r = slotRect (i);
             scaled (r, tabScale (i), [&]
             {
-                g.setColour (P.containerHigh.interpolatedWith (P.primaryContainer, 0.45f * hoverMix[(size_t) i]).withMultipliedAlpha (vis));
+                const float om = juce::jlimit (0.f, 1.f, onMix[(size_t) i].x);
+                g.setColour (P.containerHigh.interpolatedWith (P.container, 0.8f * (1.f - om))
+                                            .interpolatedWith (P.primaryContainer, 0.45f * hoverMix[(size_t) i] * om).withMultipliedAlpha (vis));
                 g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
             });
         }
@@ -63,7 +74,7 @@ public:
             const auto r = juce::Rectangle<float> (slotX (pillX.x), slotY(), kTabW, kH);
             scaled (r, press[(size_t) selected].x, [&]
             {
-                g.setColour (P.primaryContainer);
+                g.setColour (P.primaryContainer.interpolatedWith (P.containerHigh, 0.7f * (1.f - onAt (pillX.x))));
                 g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
             });
         }
@@ -78,7 +89,9 @@ public:
             const float t = juce::jmax (sel, 0.6f * hoverMix[(size_t) i]);
             scaled (r, tabScale (i), [&]
             {
-                g.setColour (P.onSurfaceVariant.interpolatedWith (P.onPrimaryContainer, t).withMultipliedAlpha (vis));
+                const float om = juce::jlimit (0.f, 1.f, onMix[(size_t) i].x);
+                g.setColour (P.onSurfaceVariant.interpolatedWith (P.onPrimaryContainer, t)
+                                 .withMultipliedAlpha (vis * (0.45f + 0.55f * om)));
                 g.drawText ("OSC " + juce::String (i + 1), r, juce::Justification::centred);
             });
         }
@@ -180,6 +193,14 @@ private:
     float slotX (float slot) const { return kPad + slot * (kTabW + kGap); }
     float slotY() const { return ((float) getHeight() - kH) * 0.5f; }
     juce::Rectangle<float> slotRect (int i) const { return { slotX ((float) i), slotY(), kTabW, kH }; }
+    float onAt (float pos) const                       // on-state between two tabs while the pill slides
+    {
+        const float x = juce::jlimit (0.f, (float) (kMaxOsc - 1), pos);
+        const int i0 = (int) x;
+        const int i1 = juce::jmin (kMaxOsc - 1, i0 + 1);
+        const float a = juce::jlimit (0.f, 1.f, onMix[(size_t) i0].x), b2 = juce::jlimit (0.f, 1.f, onMix[(size_t) i1].x);
+        return a + (b2 - a) * (x - (float) i0);
+    }
 
     // hit areas follow the final layout, not the moving pills
     int indexAt (juce::Point<float> p) const
@@ -209,6 +230,7 @@ private:
         addGrow.snap (count < kMaxOsc ? 1.f : 0.f);
         plusRot.snap ((float) turns * juce::MathConstants<float>::halfPi);
         for (auto& s : press) s.snap (1.f);
+        for (int i = 0; i < kMaxOsc; ++i) onMix[(size_t) i].snap (on[(size_t) i] ? 1.f : 0.f);
     }
 
     bool stepAnimation (float dt) override
@@ -226,6 +248,8 @@ private:
             busy = true;
         }
         for (int i = 0; i < kMaxOsc; ++i) run (tabGrow[(size_t) i], i < count ? 1.f : 0.f, 300.f, 18.f);
+
+        for (int i = 0; i < kMaxOsc; ++i) run (onMix[(size_t) i], on[(size_t) i] ? 1.f : 0.f, 300.f, 20.f);
 
         for (int i = 0; i <= kMaxOsc; ++i)
         {
@@ -246,5 +270,7 @@ private:
     std::array<Spring, kMaxOsc> tabGrow;
     std::array<Spring, kMaxOsc + 1> press;
     std::array<float, kMaxOsc + 1> hoverMix {};
+    std::array<bool, kMaxOsc> on { true, true, true };
+    std::array<Spring, kMaxOsc> onMix;
 };
 }

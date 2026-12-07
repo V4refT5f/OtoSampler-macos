@@ -75,6 +75,8 @@ struct SampleSource
     std::string name;
     PitchMap map;
     AdditiveModel model;      // harmonic analysis (partials of every frame) + residual
+    float harmonicity = 0.f;  // 0..1: how much of the sample the partials explain (1 = voice-like, 0 = chimes, drums, noise)
+    bool samplerMode = true;  // decided once when the sample is loaded: true = plain resampling, false = additive (voice) engine
     int numSamples() const noexcept { return channels.empty() ? 0 : (int) channels[0].size(); }
 };
 
