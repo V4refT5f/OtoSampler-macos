@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "../Common.h"
-#include "MfDecode.h"
+#if defined (__APPLE__)
+ #include "MacDecode.h"
+#else
+ #include "MfDecode.h"
+#endif
 
 namespace oto
 {
-// Video files: only the sound is taken. The audio stream is decoded (Windows Media Foundation) and handed on as a 24 bit WAV in memory,
+// Video files: only the sound is taken. The audio stream is decoded (Windows Media Foundation / AVFoundation) and handed on as a 24 bit WAV in memory,
 // so the rest of the plugin (analysis, project data) sees an ordinary WAV file.
 inline const char* videoExtensions() { return "mp4;m4v;mov;mkv;webm;avi;wmv;asf;3gp;mpg;mpeg;ts;m2ts;m4a"; }
 inline const char* audioExtensions() { return "wav;aif;aiff;flac;mp3;ogg"; }
@@ -22,7 +26,11 @@ inline bool extractVideoAudio (const juce::File& file, juce::MemoryBlock& wav)
     constexpr int kMaxFrames = 12000000;      // the same limit the sample decoder has
     std::vector<std::vector<float>> ch;
     double sr = 0.0;
+#if defined (__APPLE__)
+    if (! decodeAudioMac (file.getFullPathName().toStdString(), ch, sr, kMaxFrames) || ch.empty()) return false;
+#else
     if (! decodeAudioMf (std::wstring (file.getFullPathName().toWideCharPointer()), ch, sr, kMaxFrames) || ch.empty()) return false;
+#endif
 
     const int numCh = (int) ch.size();
     const size_t frames = ch[0].size();

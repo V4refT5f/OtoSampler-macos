@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 cmake_minimum_required(VERSION 3.25)
 
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
+endif()
+
 project(OtoSampler VERSION 2.5.0 LANGUAGES C CXX)
 
 # CMake 4.x no longer accepts projects that ask for a policy version below 3.5 (some JUCE dependencies do)
@@ -15,7 +19,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Static CRT: the plugin has no dependency on the VC++ redistributable
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-option(OTO_COPY_AFTER_BUILD "Copy the VST3 to %CommonProgramFiles%/VST3 after build (needs admin rights)" OFF)
+option(OTO_COPY_AFTER_BUILD "Copy built plugins to the plugin folder after build" OFF)
+option(OTO_BUILD_AU "Build an Audio Unit (AU) plugin on macOS" ON)
 option(OTO_BUILD_STANDALONE "Also build a Standalone app (handy for testing without a DAW)" ON)
 # 8.0.14 or newer: shallower build tree (Windows MAX_PATH) and Visual Studio 2026 support
 set(OTO_JUCE_TAG "8.0.14" CACHE STRING "JUCE git tag to fetch")
@@ -38,6 +43,9 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 set(OTO_FORMATS VST3)
+if(APPLE AND OTO_BUILD_AU)
+    list(APPEND OTO_FORMATS AU)
+endif()
 if(OTO_BUILD_STANDALONE)
     list(APPEND OTO_FORMATS Standalone)
 endif()
@@ -55,6 +63,7 @@ juce_add_plugin(OtoSampler
     IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     VST3_CATEGORIES             Instrument Sampler
+    AU_MAIN_TYPE                kAudioUnitType_MusicDevice
     COPY_PLUGIN_AFTER_BUILD     ${OTO_COPY_AFTER_BUILD}
 )
 
@@ -108,9 +117,12 @@ target_compile_options(OtoSampler PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /MP>
 )
 
-# Video files: the sound is decoded with the Windows Media Foundation (part of Windows, nothing to install)
+# Video files: the sound is decoded with Windows Media Foundation on Windows, AVFoundation on macOS
 if(WIN32)
     target_link_libraries(OtoSampler PRIVATE mfplat mfreadwrite mfuuid ole32)
+elseif(APPLE)
+    target_sources(OtoSampler PRIVATE Source/Media/MacDecode.h Source/Media/MacDecode.mm)
+    target_link_libraries(OtoSampler PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework Foundation")
 endif()
 
 target_link_libraries(OtoSampler
