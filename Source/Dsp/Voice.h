@@ -98,6 +98,13 @@ private:
     float bendCur = 0.f, gainSm = 0.f, glideOffset = 0.f, rPrev = 1.f;
     double lfoPhase = 0.0, vibTime = 0.0;
 
+    // Sampler engine with Speed Hold: overlapped grains keep the playback speed while the pitch changes.
+    // Two Hann grains half a grain apart sum to exactly 1, and at a pitch ratio of 1 they read the same position.
+    struct Grain { double pos = 0.0; int age = 0; };
+    Grain grains[2];
+    int grainLen = 0, grainClock = 0;
+    bool grainsReady = false;
+
     // scratch (kept here so that the audio thread never allocates)
     PartialSet setA, setB, tapA, tapB, tapC;
     EvalScratch scratch;

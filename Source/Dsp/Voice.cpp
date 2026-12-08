@@ -24,6 +24,7 @@ void Voice::start (const SampleData& d, int midiNote, float vel, float glideFrom
     a = (double) startNorm * std::max (0, N - 1);
     glideOffset = (p.glideMs > 0.5f && glideFromPitch == glideFromPitch) ? glideFromPitch - (float) midiNote : 0.f;
     lfoPhase = 0.0; vibTime = 0.0; initDone = false; loopArmed = false; rPrev = 1.f;
+    grainsReady = false;
 
     // the output fundamental starts in phase with the source, so that an unshifted note rebuilds the original waveform
     const auto& M = d.source->model;
@@ -347,6 +348,33 @@ void Voice::renderSampler (const SampleData& d, const VoiceParams& p, float bend
     const float vibDepth = p.vibDepthCents * 0.01f;
     const double vibDelay = (double) p.vibDelayMs * 0.001 * sr, vibFade = 0.1 * sr;
 
+    // ---- Speed Hold: grain length and start state ----
+    const bool hold = p.speedHold;
+    const int half = std::max (32, (int) (0.025 * sr));       // half a grain (about 25 ms)
+    const int glen = half * 2;
+    if (! hold) grainsReady = false;
+    if (hold && ! grainsReady)
+    {
+        // grain 0 starts in the middle of its window (full level) at the start position, so that the attack of the
+        // sample is not faded in; grain 1 starts at the same position with a window that fades in
+        grainLen = glen; grainClock = 0;
+        grains[0].pos = a; grains[0].age = half;
+        grains[1].pos = a; grains[1].age = 0;               // starts now, half a grain behind grain 0
+        grainsReady = true;
+    }
+
+    auto readAt = [&] (int c, double pos, bool lpOn) noexcept
+    {
+        const float* src = d.channels[(size_t) c].data();
+        float s = readSample (src, N, pos);
+        if (lpOn && pos >= L.e - L.xf)
+        {
+            const float w2 = crossW2 ((pos - (L.e - L.xf)) / L.xf);
+            s = s * std::sqrt (1.f - w2) + readSample (src, N, pos - L.len) * std::sqrt (w2);   // equal power
+        }
+        return s;
+    };
+
     for (int i = 0; i < n && active; ++i)
     {
         bendCur = bendTarget + (bendCur - bendTarget) * bendCoef;
@@ -371,17 +399,23 @@ void Voice::renderSampler (const SampleData& d, const VoiceParams& p, float bend
 
         if (L.active && ! loopArmed && a < L.e) loopArmed = true;
         const bool lp = L.active && loopArmed;
-        if (! lp && a >= (double) N) { active = false; break; }
+        // without Speed Hold the voice ends when the read position reaches the end; with Speed Hold the grains that
+        // still play material before the head get one more grain length to fade out
+        if (! lp && a >= (double) N + (hold ? k * (double) grainLen : 0.0)) { active = false; break; }
 
         float v[2] = { 0.f, 0.f };
-        const bool inXfade = lp && a >= L.e - L.xf;
-        const float w2 = inXfade ? crossW2 ((a - (L.e - L.xf)) / L.xf) : 0.f;
-        for (int c = 0; c < nch; ++c)
+        if (! hold)
         {
-            const float* src = d.channels[(size_t) c].data();
-            float s = readSample (src, N, a);
-            if (inXfade) s = s * std::sqrt (1.f - w2) + readSample (src, N, a - L.len) * std::sqrt (w2);   // equal power
-            v[c] = s;
+            for (int c = 0; c < nch; ++c) v[c] = readAt (c, a, lp && a >= L.e - L.xf);
+        }
+        else
+        {
+            for (int gi = 0; gi < 2; ++gi)
+            {
+                Grain& G = grains[gi];
+                const float w = hannAt ((float) G.age / (float) grainLen);
+                for (int c = 0; c < nch; ++c) v[c] += w * readAt (c, G.pos, lp && G.pos >= L.e - L.xf);
+            }
         }
         if (nch == 1) v[1] = v[0];
 
@@ -389,8 +423,24 @@ void Voice::renderSampler (const SampleData& d, const VoiceParams& p, float bend
         if (outR != nullptr) { outL[i] += v[0] * g; outR[i] += v[1] * g; }
         else outL[i] += 0.5f * (v[0] + v[1]) * g;
 
-        a += k * r;
+        // the read head always moves at the source speed with Speed Hold, at the pitch speed without it
+        a += hold ? k : k * r;
         while (lp && a >= L.e) a -= L.len;
+
+        if (hold)
+        {
+            for (auto& G : grains)
+            {
+                ++G.age;
+                G.pos += k * r;                                // the grain itself reads at the pitch speed
+                if (lp) while (G.pos >= L.e) G.pos -= L.len;
+                if (G.age >= grainLen)                         // grain finished: start a new one at the read head
+                {
+                    G.age = 0;
+                    G.pos = a;
+                }
+            }
+        }
     }
 }
 }

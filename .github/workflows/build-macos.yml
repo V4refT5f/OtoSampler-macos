@@ -3,7 +3,7 @@ name: Build macOS
 on:
   push:
     branches: [main]
-    tags: ['v*', 'V*']
+    tags: ['v*', 'V*', '[0-9]*']
   pull_request:
     branches: [main]
   workflow_dispatch:
