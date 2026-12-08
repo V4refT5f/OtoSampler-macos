@@ -31,11 +31,11 @@ public:
     // Settings chosen from the analysis of a freshly loaded sample (applied on the message thread by timerTick)
     struct AutoSetup
     {
-        int  root = 60;           // detected root key (60 when the sample is not pitched / is played by the sampler)
+        // empty on purpose: Root Key is only set by the Auto Root button, never on load
     };
 
     // ---- message thread ----
-    // autoOptimize = true: after the analysis, Root Key / Start / Loop are set (Normalize and Pitch Flatten are left as they are) to fit the new sample
+    // autoOptimize = true: after the analysis, Start / Loop are reset (Root Key, Normalize and Pitch Flatten are left as they are) to fit the new sample
     // (used for samples chosen by the user; project restore keeps the saved settings)
     void loadSampleFromFile (const juce::File&, bool autoOptimize = false);
     void loadSampleFromMemory (std::shared_ptr<juce::MemoryBlock>, juce::String path, juce::String name, bool autoOptimize = false);
