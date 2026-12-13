@@ -105,7 +105,7 @@ private:
     unsigned seenPreviewOn = 0, seenPreviewOff = 0;
 
     std::atomic<float> *pOscOn, *pVolume, *pPitch, *pFine, *pRoot, *pNormalize, *pStart, *pVelocity,
-        *pLoopOn, *pLoopStart, *pLoopEnd, *pLoopXfade, *pFormant, *pSpeed, *pFlatten, *pDenoise,
+        *pLoopOn, *pLoopStart, *pLoopEnd, *pLoopXfade, *pFormant, *pFormantShift, *pSpeed, *pFlatten, *pDenoise,
         *pAttack, *pDecay, *pSustain, *pRelease, *pVibRate, *pVibDepth, *pVibDelay,
         *pGlide, *pMono, *pBend, *pPreOn, *pPreHp, *pPreLp, *pUniVoices, *pUniDetune;
 

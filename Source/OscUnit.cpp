@@ -5,27 +5,6 @@ namespace oto
 {
 namespace
 {
-// Share of the sample energy that the partials explain (1 - residual energy / sample energy).
-// Voices score high; chimes (inharmonic partials), drums and noise leave a large residual and score low.
-float measureHarmonicity (const SampleSource& s)
-{
-    if (! s.model.valid() || s.model.data->residual.empty()) return 0.f;
-    const auto& res = s.model.data->residual;
-    const size_t nc = std::min (res.size(), s.channels.size());
-    double eSrc = 0.0, eRes = 0.0;
-    for (size_t c = 0; c < nc; ++c)
-    {
-        const size_t len = std::min (res[c].size(), s.channels[c].size());
-        for (size_t i = 0; i < len; ++i)
-        {
-            const double x = (double) s.channels[c][i], r = (double) res[c][i];
-            eSrc += x * x; eRes += r * r;
-        }
-    }
-    if (eSrc < 1.0e-12) return 0.f;
-    return (float) std::clamp (1.0 - eRes / eSrc, 0.0, 1.0);
-}
-
 // Median pitch of the voiced part as a MIDI note, or -1 when there is not enough pitched material
 int detectRootFromSource (const SampleSource& s)
 {
@@ -60,7 +39,7 @@ OscUnit::OscUnit (juce::AudioProcessorValueTreeState& s, int index, juce::Thread
     pOscOn = get (ids::oscOn); pVolume = get (ids::volume); pPitch = get (ids::pitch); pFine = get (ids::fine); pRoot = get (ids::root);
     pNormalize = get (ids::normalize); pStart = get (ids::start); pVelocity = get (ids::velocity);
     pLoopOn = get (ids::loopOn); pLoopStart = get (ids::loopStart); pLoopEnd = get (ids::loopEnd); pLoopXfade = get (ids::loopXfade);
-    pFormant = get (ids::formantHold); pSpeed = get (ids::speedHold); pFlatten = get (ids::flatten); pDenoise = get (ids::denoise);
+    pFormant = get (ids::formantHold); pFormantShift = get (ids::formantShift); pSpeed = get (ids::speedHold); pFlatten = get (ids::flatten); pDenoise = get (ids::denoise);
     pAttack = get (ids::attack); pDecay = get (ids::decay); pSustain = get (ids::sustain); pRelease = get (ids::release);
     pVibRate = get (ids::vibRate); pVibDepth = get (ids::vibDepth); pVibDelay = get (ids::vibDelay);
     pGlide = get (ids::glide); pMono = get (ids::mono); pBend = get (ids::bendRange);
@@ -144,8 +123,6 @@ std::shared_ptr<SampleSource> OscUnit::decode (const juce::MemoryBlock& mb, cons
     src->map = analyzePitch (mono, src->sampleRate);
     // additive model: partials (amplitude + phase per frame) and residual; the sample is played back from this data
     if (auto model = analyzeAdditive (src->channels, src->sampleRate, src->map)) src->model = *model;
-    src->harmonicity = measureHarmonicity (*src);
-    src->samplerMode = ! src->model.valid() || src->harmonicity < 0.5f;   // automatic engine choice
     return src;
 }
 
@@ -344,6 +321,7 @@ void OscUnit::readParams()
     vp.loopEndNorm = pLoopEnd->load();
     vp.loopXfadeMs = pLoopXfade->load();
     vp.formantHold = pFormant->load() > 0.5f;
+    vp.formantShiftSemis = pFormantShift->load();
     vp.speedHold = pSpeed->load() > 0.5f;
     vp.flatten = pFlatten->load() > 0.5f;
     vp.denoise = pDenoise->load();
@@ -407,7 +385,8 @@ void OscUnit::noteOn (int note, float vel)
         const float pos = n > 1 ? 2.f * (float) u / (float) (n - 1) - 1.f : 0.f;     // -1 .. +1
         auto& v = voices[(size_t) slot];
         v.start (*d, note, vel, glideFrom, vp, serial);
-        v.setUnison (pos * uniDetuneCents * 0.01f, gain, u > 0);
+        const double startPhase = std::fmod ((double) u * 0.6180339887498949, 1.0);   // 0 for the first voice, then well spread
+        v.setUnison (pos * uniDetuneCents * 0.01f, gain, u > 0, n, startPhase);
         if (first < 0) first = slot;
     }
     if (first < 0) return;

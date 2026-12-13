@@ -16,7 +16,7 @@ void Voice::start (const SampleData& d, int midiNote, float vel, float glideFrom
     serial_ = serial;
     velocity = (1.f - p.velSens) + p.velSens * std::clamp (vel, 0.f, 1.f);
     gated = true; active = true; pedalHeld = false; preview = false;
-    detuneSemis = 0.f; uniGain = 1.f; follower = false;
+    detuneSemis = 0.f; uniGain = 1.f; follower = false; uniCount = 1;
     const int N = d.numSamples();
     // Start never goes beyond the loop start point while Sustain Loop is on
     const float startNorm = std::min (std::clamp (p.startNorm, 0.f, 1.f),
@@ -25,6 +25,7 @@ void Voice::start (const SampleData& d, int midiNote, float vel, float glideFrom
     glideOffset = (p.glideMs > 0.5f && glideFromPitch == glideFromPitch) ? glideFromPitch - (float) midiNote : 0.f;
     lfoPhase = 0.0; vibTime = 0.0; initDone = false; loopArmed = false; rPrev = 1.f;
     grainsReady = false;
+    shiftCur = std::clamp (p.formantShiftSemis, -24.f, 24.f);
 
     // the output fundamental starts in phase with the source, so that an unshifted note rebuilds the original waveform
     const auto& M = d.source->model;
@@ -69,12 +70,14 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
     if (! active || d.numChannels() == 0) return;
     const int N = d.numSamples();
     if (N < 4) { kill(); return; }
-    if (usesSampler (d)) { renderSampler (d, p, bendTarget, outL, outR, n); return; }
-    if (! d.hasAdditive()) { kill(); return; }
 
+    // One engine for every sample: partials (additive) + residual. Without a usable model (very short samples) the
+    // whole sample is the residual, so it is still played with the same envelope, loop, pitch and Speed Hold rules.
+    const bool hasModel = d.hasAdditive();
     const AdditiveModel& M = d.source->model;
-    const AdditiveData& D = *d.add;
-    const int nch = (int) std::min<size_t> (2, D.ch.size());
+    const AdditiveData* D = hasModel ? d.add.get() : nullptr;
+    const int nch = hasModel ? (int) std::min<size_t> (2, D->ch.size()) : 0;
+    const std::vector<std::vector<float>>& resSrc = hasModel ? D->residual : d.channels;
     const double srcSr = d.source->sampleRate;
     const double k = srcSr / sr;
 
@@ -97,9 +100,31 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         }
     }
 
-    const float dn = std::clamp (p.denoise, 0.f, 1.f);   // applies in every mode
+    const float dn = hasModel ? std::clamp (p.denoise, 0.f, 1.f) : 0.f;   // applies in every mode
     const float wn = dn * (1.f / 3.f);
-    const float residualGain = 1.f - dn;
+
+    // Residual with Speed Hold: with Formant Hold it stays on the source pitch (breath and consonants keep their colour);
+    // without Formant Hold it is transposed with the partials by two overlapped Hann grains (half a grain apart they sum
+    // to exactly 1, and at a pitch ratio of 1 they read the same position as the read head, so nothing changes there).
+    // Without Speed Hold the read position itself moves at the pitch speed, which transposes the residual already.
+    const bool useGrains = p.speedHold && ! (p.formantHold && hasModel);
+    // Unison: a residual on the source pitch is the same in every voice, so only the first voice plays it, at the level
+    // the whole group would have if its voices were uncorrelated. A transposed residual follows the detune of each voice
+    // (like a plain sampler), so every voice plays its own.
+    const bool residualPitched = ! p.speedHold || useGrains;
+    const float residualGain = (1.f - dn) * (residualPitched ? 1.f : (follower ? 0.f : std::sqrt ((float) uniCount)));
+    const int half = std::max (32, (int) (0.025 * sr));
+    if (! useGrains) grainsReady = false;
+    else if (! grainsReady)
+    {
+        // grain 0 starts in the middle of its window (full level) so that the attack of the sample is not faded in
+        grainLen = half * 2; grainClock = 0;
+        grains[0].pos = a; grains[0].age = half;
+        grains[1].pos = a; grains[1].age = 0;
+        grainsReady = true;
+    }
+    // with grains the voice runs one grain length past the end, so that grains reading behind the head can fade out
+    const double endPos = (double) N + (useGrains ? k * (double) grainLen : 0.0);
 
     const float bendCoef = std::exp (-1.f / (0.005f * (float) sr));
     const float gainCoef = std::exp (-1.f / (0.010f * (float) sr));
@@ -115,6 +140,7 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
 
         // ---- per-sample scalar parameters: pitch ratio, envelope, gain ----
         float amp[kChunk];
+        float rs[kChunk];
         double sumR = 0.0;
         int len = 0;
         bool ended = false;
@@ -140,6 +166,7 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
             const float env = adsr.next();
             if (! adsr.isActive()) { ended = true; break; }
             amp[i] = env * gainSm;
+            rs[i] = (float) r;
             sumR += r;
             ++len;
         }
@@ -150,7 +177,8 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         // ---- read position ----
         if (L.active && ! loopArmed && a < L.e) loopArmed = true;
         const bool lp = L.active && loopArmed;
-        if (! lp && a >= (double) N) { active = false; break; }
+        if (! lp && a >= endPos) { active = false; break; }
+        const bool tail = ! lp && a >= (double) N;                      // past the end: only the fading grains are left
         LoopInfo Lc = L; Lc.active = lp;
 
         const double da = k * (p.speedHold ? (double) len : sumR);      // source samples covered by this block
@@ -162,11 +190,11 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         // the read position does not follow the pitch (Speed Hold). Pitch Flatten blends towards the constant median
         // pitch: fully where the voice is clearly periodic, not at all where the harmonic model is unreliable (breath,
         // creak, consonants) or where the pitch is far from the median (a pitch tracking error would be amplified).
-        const double dthSrc = M.thetaAt (aEnd) - M.thetaAt (a);
+        const double dthSrc = hasModel ? M.thetaAt (aEnd) - M.thetaAt (a) : 0.0;
         const double dthNat = p.speedHold ? dthSrc * rAvg : dthSrc;     // the pitch the read path has by itself
         double dTheta = dthNat;
         double wFlat = 0.0;                                             // how far this block is flattened (0..1)
-        if (p.flatten)
+        if (p.flatten && hasModel)
         {
             const double dthFlat = (double) M.refF0 * k * sumR;
             auto reach = [&] (double pos)                               // 1 up to 7 semitones from the median, 0 from 12
@@ -217,7 +245,15 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         // Pitch Flatten must never move the formants: the envelope is always read at the frequency that matches the
         // (flattened) pitch. Without Formant Hold only the transposition by the note / Pitch knob moves the formants,
         // so that part (the average pitch ratio of the block) is taken out of the ratio used to read the envelope.
-        const double envDiv = p.formantHold ? 1.0 : std::max (1.0e-3, rAvg);
+        // Formant Shift moves the envelope on its own: reading it at f / shift lifts the formants by the shift while the
+        // partials stay on the pitch. The knob is smoothed per block so that dragging it does not click.
+        const float shTarget = std::clamp (p.formantShiftSemis, -24.f, 24.f);
+        shiftCur = shTarget + (shiftCur - shTarget) * std::exp (-(float) len / (0.010f * (float) sr));
+        if (std::abs (shiftCur - shTarget) < 1.0e-3f) shiftCur = shTarget;
+        const double shiftRatio = std::exp2 ((double) shiftCur / 12.0);
+        const bool shiftActive = std::abs (shiftCur) > 1.0e-3f;
+
+        const double envDiv = (p.formantHold ? 1.0 : std::max (1.0e-3, rAvg)) * shiftRatio;
         const double rhoS = std::clamp (rhoS0 / envDiv, 1.0 / 64.0, 64.0);
         const double rhoE = std::clamp (rhoE0 / envDiv, 1.0 / 64.0, 64.0);
 
@@ -225,7 +261,7 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         // Hold) or by Pitch Flatten. Otherwise the stored partials are played as they are, which is exact (the envelope
         // path interpolates phase shape and pulse position separately, which is not the same for voices whose pulse
         // position jumps, like creak). Pitch Flatten is not applied at all where the voice is not reliably periodic.
-        const bool envPath = (p.formantHold && std::abs (rAvg - 1.0) > 1.0e-3) || wFlat > 0.0;
+        const bool envPath = (p.formantHold && std::abs (rAvg - 1.0) > 1.0e-3) || wFlat > 0.0 || shiftActive;
 
         EvalCfg cs, ce;
         cs.formantHold = ce.formantHold = envPath;
@@ -233,11 +269,13 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         if (envPath)
         {
             cs.rho = (float) rhoS; ce.rho = (float) rhoE;
-            cs.ampScale = std::sqrt (std::clamp (cs.rho, 0.25f, 4.f));   // keeps the level when fewer / more partials share the envelope
-            ce.ampScale = std::sqrt (std::clamp (ce.rho, 0.25f, 4.f));
+            // keeps the level when fewer / more partials share the envelope (the shift moves the envelope, not the partials)
+            cs.ampScale = std::sqrt (std::clamp (cs.rho * (float) shiftRatio, 0.25f, 4.f));
+            ce.ampScale = std::sqrt (std::clamp (ce.rho * (float) shiftRatio, 0.25f, 4.f));
             nOut = std::min ({ kMaxOutPartials, hNyq, (int) ((double) M.stride / std::min (rhoS, rhoE)) });
         }
         else nOut = std::min ({ M.stride, hNyq });
+        if (! hasModel || tail) nOut = 0;
         nOut = std::max (0, nOut);
         cs.n = ce.n = nOut;
 
@@ -247,7 +285,7 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
         {
             for (int i = 0; i < len; ++i) harm[c][i] = 0.f;
             if (nOut == 0) continue;
-            const HarmonicChannel& hc = D.ch[(size_t) c];
+            const HarmonicChannel& hc = D->ch[(size_t) c];
             evalAt (M, hc, a, cs, Lc, wn, setA);
             evalAt (M, hc, aEnd, ce, Lc, wn, setB);
 
@@ -270,23 +308,46 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
             bankAdd (setA.amp, setB.amp, pStart, pInc, nOut, len, harm[c], 1.0e-4f * mx);   // partials 80 dB below the strongest are skipped
         }
 
-        // ---- residual (consonants, breath, anything the partials do not explain): read at the source speed ----
-        const int nres = (int) std::min<size_t> (2, D.residual.size());
+        // ---- residual (consonants, breath, anything the partials do not explain) ----
+        const int nres = (int) std::min<size_t> (2, resSrc.size());
+        auto readRes = [&] (int c, double pos) noexcept
+        {
+            const float* rd = resSrc[(size_t) c].data();
+            float v = readSample (rd, N, pos);
+            if (lp && pos >= L.e - L.xf)
+            {
+                const float w2 = crossW2 ((pos - (L.e - L.xf)) / L.xf);
+                v = v * std::sqrt (1.f - w2) + readSample (rd, N, pos - L.len) * std::sqrt (w2);   // equal power for noise
+            }
+            return v;
+        };
         for (int i = 0; i < len; ++i)
         {
-            const double pos = a + step * (double) i;
             float res[2] = { 0.f, 0.f };
-            for (int c = 0; c < nres; ++c)
+            if (! useGrains)
             {
-                const float* rd = D.residual[(size_t) c].data();
-                float v = readSample (rd, N, pos);
-                if (lp && pos >= L.e - L.xf)
-                {
-                    const float w2 = crossW2 ((pos - (L.e - L.xf)) / L.xf);
-                    v = v * std::sqrt (1.f - w2) + readSample (rd, N, pos - L.len) * std::sqrt (w2);   // equal power for noise
-                }
-                res[c] = v * residualGain;
+                const double pos = a + step * (double) i;
+                for (int c = 0; c < nres; ++c) res[c] = readRes (c, pos);
             }
+            else
+            {
+                for (auto& G : grains)
+                {
+                    const float w = hannAt ((float) G.age / (float) grainLen);
+                    for (int c = 0; c < nres; ++c) res[c] += w * readRes (c, G.pos);
+                }
+                // the grains read at the pitch speed; a finished grain starts again at the read head
+                double head = a + step * (double) (i + 1);
+                if (lp) while (head >= L.e) head -= L.len;
+                for (auto& G : grains)
+                {
+                    ++G.age;
+                    G.pos += k * (double) rs[i];
+                    if (lp) while (G.pos >= L.e) G.pos -= L.len;
+                    if (G.age >= grainLen) { G.age = 0; G.pos = head; }
+                }
+            }
+            res[0] *= residualGain; res[1] *= residualGain;
             if (nres == 1) res[1] = res[0];
             float l = (nch > 0 ? harm[0][i] : 0.f) + res[0];
             float rr = (nch > 1 ? harm[1][i] : (nch > 0 ? harm[0][i] : 0.f)) + res[1];
@@ -304,143 +365,12 @@ void Voice::render (const SampleData& d, const VoiceParams& p, float bendTarget,
             // so the waveform stays continuous across the loop point
             const double before = a;
             a -= L.len;
-            th1 -= wrap1 (M.thetaAt (before) - M.thetaAt (a));
+            if (hasModel) th1 -= wrap1 (M.thetaAt (before) - M.thetaAt (a));
         }
         theta = th1 - std::floor (th1);
         done += len;
-        if (! lp && a >= (double) N) { active = false; break; }
+        if (! lp && a >= endPos) { active = false; break; }
         if (ended) { active = false; break; }
-    }
-}
-
-void Voice::renderSampler (const SampleData& d, const VoiceParams& p, float bendTarget,
-                           float* outL, float* outR, int n) noexcept
-{
-    const int N = d.numSamples();
-    const int nch = std::min (2, d.numChannels());
-    const double srcSr = d.source->sampleRate;
-    const double k = srcSr / sr;
-
-    adsr.setParams (p.attackMs, p.decayMs, p.sustain, p.releaseMs);
-    const float normGain = p.normalize ? 0.89f / std::max (1e-6f, d.peak) : 1.f;
-    const float targetGain = p.gain * normGain * velocity * uniGain;
-    if (! initDone) { gainSm = targetGain; bendCur = bendTarget; initDone = true; }
-
-    // loop points: snapped to pitch marks when the sample has them (same rule as the waveform view), else as set
-    LoopInfo L;
-    {
-        double ls = (double) p.loopStartNorm * N, le = (double) p.loopEndNorm * N;
-        if (le < ls) std::swap (ls, le);
-        const auto lr = resolveLoop (d.source->map, N, p.loopStartNorm, p.loopEndNorm);
-        if (lr.valid) { ls = lr.s; le = lr.e; }
-        if (le - ls >= 64.0)
-        {
-            L.s = ls; L.e = le; L.len = le - ls;
-            L.xf = std::max (1.0, std::min ((double) p.loopXfadeMs * 0.001 * srcSr, L.len * 0.5));
-            L.active = p.loopOn;
-        }
-    }
-
-    const float bendCoef = std::exp (-1.f / (0.005f * (float) sr));
-    const float gainCoef = std::exp (-1.f / (0.010f * (float) sr));
-    const float glideCoef = p.glideMs > 0.5f ? std::exp (-6.9f / (p.glideMs * 0.001f * (float) sr)) : 0.f;
-    const double vibInc = (double) p.vibRate / sr;
-    const float vibDepth = p.vibDepthCents * 0.01f;
-    const double vibDelay = (double) p.vibDelayMs * 0.001 * sr, vibFade = 0.1 * sr;
-
-    // ---- Speed Hold: grain length and start state ----
-    const bool hold = p.speedHold;
-    const int half = std::max (32, (int) (0.025 * sr));       // half a grain (about 25 ms)
-    const int glen = half * 2;
-    if (! hold) grainsReady = false;
-    if (hold && ! grainsReady)
-    {
-        // grain 0 starts in the middle of its window (full level) at the start position, so that the attack of the
-        // sample is not faded in; grain 1 starts at the same position with a window that fades in
-        grainLen = glen; grainClock = 0;
-        grains[0].pos = a; grains[0].age = half;
-        grains[1].pos = a; grains[1].age = 0;               // starts now, half a grain behind grain 0
-        grainsReady = true;
-    }
-
-    auto readAt = [&] (int c, double pos, bool lpOn) noexcept
-    {
-        const float* src = d.channels[(size_t) c].data();
-        float s = readSample (src, N, pos);
-        if (lpOn && pos >= L.e - L.xf)
-        {
-            const float w2 = crossW2 ((pos - (L.e - L.xf)) / L.xf);
-            s = s * std::sqrt (1.f - w2) + readSample (src, N, pos - L.len) * std::sqrt (w2);   // equal power
-        }
-        return s;
-    };
-
-    for (int i = 0; i < n && active; ++i)
-    {
-        bendCur = bendTarget + (bendCur - bendTarget) * bendCoef;
-        gainSm  = targetGain + (gainSm - targetGain) * gainCoef;
-        glideOffset *= glideCoef;
-        if (std::abs (glideOffset) < 1e-4f) glideOffset = 0.f;
-
-        float vib = 0.f;
-        if (vibDepth > 0.f)
-        {
-            const double onset = std::clamp ((vibTime - vibDelay) / vibFade, 0.0, 1.0);
-            vib = vibDepth * (float) onset * (float) std::sin (2.0 * kPi * lfoPhase);
-            lfoPhase += vibInc; if (lfoPhase >= 1.0) lfoPhase -= std::floor (lfoPhase);
-        }
-        vibTime += 1.0;
-
-        const float semis = (float) (note_ - p.rootKey) + p.coarseSemis + detuneSemis + bendCur + vib + glideOffset;
-        const double r = std::exp2 ((double) std::clamp (semis, -72.f, 72.f) / 12.0);
-
-        const float env = adsr.next();
-        if (! adsr.isActive()) { active = false; break; }
-
-        if (L.active && ! loopArmed && a < L.e) loopArmed = true;
-        const bool lp = L.active && loopArmed;
-        // without Speed Hold the voice ends when the read position reaches the end; with Speed Hold the grains that
-        // still play material before the head get one more grain length to fade out
-        if (! lp && a >= (double) N + (hold ? k * (double) grainLen : 0.0)) { active = false; break; }
-
-        float v[2] = { 0.f, 0.f };
-        if (! hold)
-        {
-            for (int c = 0; c < nch; ++c) v[c] = readAt (c, a, lp && a >= L.e - L.xf);
-        }
-        else
-        {
-            for (int gi = 0; gi < 2; ++gi)
-            {
-                Grain& G = grains[gi];
-                const float w = hannAt ((float) G.age / (float) grainLen);
-                for (int c = 0; c < nch; ++c) v[c] += w * readAt (c, G.pos, lp && G.pos >= L.e - L.xf);
-            }
-        }
-        if (nch == 1) v[1] = v[0];
-
-        const float g = env * gainSm;
-        if (outR != nullptr) { outL[i] += v[0] * g; outR[i] += v[1] * g; }
-        else outL[i] += 0.5f * (v[0] + v[1]) * g;
-
-        // the read head always moves at the source speed with Speed Hold, at the pitch speed without it
-        a += hold ? k : k * r;
-        while (lp && a >= L.e) a -= L.len;
-
-        if (hold)
-        {
-            for (auto& G : grains)
-            {
-                ++G.age;
-                G.pos += k * r;                                // the grain itself reads at the pitch speed
-                if (lp) while (G.pos >= L.e) G.pos -= L.len;
-                if (G.age >= grainLen)                         // grain finished: start a new one at the read head
-                {
-                    G.age = 0;
-                    G.pos = a;
-                }
-            }
-        }
     }
 }
 }

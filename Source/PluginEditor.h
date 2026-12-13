@@ -26,7 +26,7 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
 
 private:
-    static constexpr int kBaseW = 1180, kBaseH = 580 + oto::ui::kBarH;
+    static constexpr int kBaseW = 1260, kBaseH = 580 + oto::ui::kBarH;
     static constexpr int kKbH = 108, kKbGap = 8;          // virtual keyboard height and the gap above it
     int baseH() const noexcept { return kBaseH + (kbVisible ? kKbH + kKbGap : 0); }
 

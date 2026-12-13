@@ -23,6 +23,7 @@ struct VoiceParams
     bool  loopOn = false;
     float loopStartNorm = 0.35f, loopEndNorm = 0.65f, loopXfadeMs = 40.f;
     bool  formantHold = false;
+    float formantShiftSemis = 0.f;   // moves the formants only (-12..+12 semitones), the pitch stays
     bool  speedHold = true;
     bool  flatten = false;      // Pitch Flattening: constant pitch (sample median) instead of the natural contour
     float denoise = 0.f;        // 0..1, applies in every mode
@@ -31,7 +32,7 @@ struct VoiceParams
     float glideMs = 0.f;
 };
 
-// Additive voice.
+// Voice (one engine for every sample, no automatic engine choice).
 // The sample is stored as partials (amplitude + phase per frame) plus a residual. Every block the voice rebuilds
 //   frequency = h * (pitch of the note)      amplitude = amplitude of the partial (or of the same absolute frequency
 //   phase     = h * Theta + phase offset                   when Formant Hold is on)
@@ -48,13 +49,6 @@ public:
     void release() noexcept { gated = false; pedalHeld = false; adsr.noteOff(); }
     void kill() noexcept { active = false; gated = false; pedalHeld = false; adsr.kill(); }
 
-    // Sampler engine or additive engine for this sample? Decided automatically when the sample is loaded
-    // (the sampler is used when the harmonic model explains little of it: chimes, drums, noise).
-    static bool usesSampler (const SampleData& d) noexcept
-    {
-        return ! d.hasAdditive() || d.source->samplerMode;
-    }
-
     bool isActive() const noexcept { return active; }
     bool isGated() const noexcept { return gated; }
     int  note() const noexcept { return note_; }
@@ -65,7 +59,15 @@ public:
 
     // Unison: every note starts a group of voices that share one serial. Call right after start().
     // detuneSemis: pitch offset of this voice, gain: level of this voice, follower: not the first voice of the group
-    void setUnison (float detuneSemisIn, float gainIn, bool followerIn) noexcept { detuneSemis = detuneSemisIn; uniGain = gainIn; follower = followerIn; }
+    // count: voices in the group. phaseOffset: start phase of the output fundamental in cycles (0..1). Spreading the start
+    // phases keeps the voices from adding up coherently at the note start (which sounds like an extra attack that fades
+    // away as the detune pulls the voices apart). A residual (noise, consonants) that stays on the source pitch is identical
+    // in every voice, so only the first voice plays it; a transposed residual is played by every voice (see render).
+    void setUnison (float detuneSemisIn, float gainIn, bool followerIn, int count = 1, double phaseOffset = 0.0) noexcept
+    {
+        detuneSemis = detuneSemisIn; uniGain = gainIn; follower = followerIn; uniCount = std::max (1, count);
+        theta += phaseOffset; theta -= std::floor (theta);
+    }
     bool isFollower() const noexcept { return follower; }
 
     // Adds into outL / outR (outR may be null = mono)
@@ -76,9 +78,6 @@ public:
     bool preview = false;       // started by right-click on the waveform (ignored by MIDI note-off)
 
 private:
-    // plain varispeed playback (Hermite interpolation) with the same envelope, loop, vibrato, glide and unison
-    void renderSampler (const SampleData& d, const VoiceParams& p, float bendSemis, float* outL, float* outR, int numSamples) noexcept;
-
     // partials of one channel at one source position (loop cross-fade and Denoise included)
     void evalAt (const AdditiveModel& M, const HarmonicChannel& hc, double pos, const EvalCfg& cfg,
                  const LoopInfo& L, float denoiseW, PartialSet& out) noexcept;
@@ -91,14 +90,15 @@ private:
     float velocity = 1.f;
     float detuneSemis = 0.f, uniGain = 1.f;
     bool follower = false;
+    int uniCount = 1;
 
     double a = 0.0;                  // read position in source samples
     double theta = 0.0;              // phase of the output fundamental in cycles (0..1)
     bool loopArmed = false, initDone = false;
-    float bendCur = 0.f, gainSm = 0.f, glideOffset = 0.f, rPrev = 1.f;
+    float bendCur = 0.f, gainSm = 0.f, glideOffset = 0.f, rPrev = 1.f, shiftCur = 0.f;
     double lfoPhase = 0.0, vibTime = 0.0;
 
-    // Sampler engine with Speed Hold: overlapped grains keep the playback speed while the pitch changes.
+    // Residual with Speed Hold and without Formant Hold: overlapped grains keep the playback speed while the pitch changes.
     // Two Hann grains half a grain apart sum to exactly 1, and at a pitch ratio of 1 they read the same position.
     struct Grain { double pos = 0.0; int age = 0; };
     Grain grains[2];

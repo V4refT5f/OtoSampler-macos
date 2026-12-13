@@ -129,8 +129,6 @@ public:
         g.drawText (juce::String (sec, 2) + " s   " + juce::String (s.sampleRate / 1000.0, 1) + " kHz   "
                     + (s.channels.size() > 1 ? "Stereo" : "Mono") + "   "
                     + juce::String ((int) std::count (s.map.voiced.begin(), s.map.voiced.end(), (uint8_t) 1)) + " pitch marks"
-                    + "   harmonic " + juce::String (juce::roundToInt (s.harmonicity * 100.f)) + " %"
-                    + (s.samplerMode ? "   auto: Sampler" : "   auto: Voice")
                     + (viewSpan < 0.9999 ? "   zoom x" + juce::String (1.0 / viewSpan, viewSpan < 0.1 ? 0 : 1) : juce::String()),
                     getLocalBounds().withTrimmedLeft (16).withTrimmedBottom (4), juce::Justification::bottomLeft);
 #if JUCE_MAC

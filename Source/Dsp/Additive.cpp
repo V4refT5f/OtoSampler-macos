@@ -62,10 +62,13 @@ void evalPartials (const AdditiveModel& m, const HarmonicChannel& c, double pos,
 
     // ---- formant hold: envelope (amplitude and phase shape over frequency) of the interpolated frame ----
     const float tau = t0 + w * wrapCycles (t1 - t0);
+    double srcSum = 0.0, srcPow = 0.0;               // amplitude sum (bound of the pulse peak) and power of the source frame
     for (int j = 0; j < S; ++j)
     {
         const float a0 = A0[j], a1 = A1[j];
         sc.af[j] = a0 + (a1 - a0) * w;
+        srcSum += (double) sc.af[j];
+        srcPow += (double) sc.af[j] * (double) sc.af[j];
         if (a0 <= eps) sc.psi[j] = P1[j];
         else if (a1 <= eps) sc.psi[j] = P0[j];
         else sc.psi[j] = P0[j] + w * wrapCycles (P1[j] - P0[j]);
@@ -87,6 +90,20 @@ void evalPartials (const AdditiveModel& m, const HarmonicChannel& c, double pos,
         out.amp[h - 1] = a * cfg.ampScale;
         out.ph[h - 1] = wrapCycles (ps - (float) h * tau);
     }
+
+    // Level limit. The partials read from the envelope keep the phase shape of the source, so they add up to one pulse per
+    // period, and the pulse peak grows with the sum of the amplitudes. Lowering the pitch puts more partials under the
+    // envelope (1 / rho of them, each scaled by ampScale = sqrt (rho) to keep the loudness), so the peak would grow by
+    // 1 / sqrt (rho): +3 dB per octave down, which clips. Raising the pitch can put a partial right on a narrow formant
+    // peak, which raises the power (and the peak) above the source. The set is therefore scaled down whenever its
+    // amplitude sum or its power is above the one of the source frame, so it never gets higher or louder than the source.
+    double outSum = 0.0, outPow = 0.0;
+    for (int h = 0; h < cfg.n; ++h) { const double v = (double) out.amp[h]; outSum += v; outPow += v * v; }
+    double g = 1.0;
+    if (outSum > srcSum && outSum > 1.0e-12) g = srcSum / outSum;
+    if (outPow > srcPow && outPow > 1.0e-24) g = std::min (g, std::sqrt (srcPow / outPow));
+    if (g < 1.0)
+        for (int h = 0; h < cfg.n; ++h) out.amp[h] *= (float) g;
 }
 
 void blendSets (PartialSet& a, const PartialSet& b, float w2, double dFrac) noexcept
