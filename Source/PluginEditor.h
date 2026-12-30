@@ -11,6 +11,7 @@
 
 class OtoEditor : public juce::AudioProcessorEditor,
                   public juce::FileDragAndDropTarget,
+                  public oto::ui::TextMenuHost,
                   private juce::Timer
 {
 public:
@@ -21,6 +22,10 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
+
+    void showTextMenu (juce::TextEditor& box, juce::Point<int> pos) override;
+    bool textMenuKey (const juce::KeyPress&) override;
+    void hideTextMenu() override;
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int, int) override;
@@ -81,6 +86,8 @@ private:
     std::array<std::unique_ptr<oto::ui::OscPage>, oto::kMaxOsc> pages;
     oto::ui::OscBar bar;
     oto::ui::OscMenu menu;
+    juce::uint32 menuShownMs = 0;
+    juce::Component::SafePointer<juce::TextEditor> ctxText;   // value box of the text menu
     oto::ui::PillButton openBtn { "Open Sample" };
     oto::ui::ThemeButton themeBtn;
     oto::ui::ThemeButton optionsBtn { oto::ui::ThemeButton::Icon::Options };

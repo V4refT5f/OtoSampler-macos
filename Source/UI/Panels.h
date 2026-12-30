@@ -158,16 +158,66 @@ private:
     bool dragHue = false;
 };
 
-// Frequency response of the Pre-filter (HP + LP, 96 dB/oct each)
+// Frequency response of the Pre-filter (HP + LP).
+// Drag a slope of the curve to change its steepness (down / towards the pass band = steeper),
+// Shift + drag = fine movement, double click = back to 96 dB/oct. Cutoffs are set with the knobs.
 class FilterView : public juce::Component
 {
 public:
-    FilterView (juce::RangedAudioParameter& on, juce::RangedAudioParameter& hp, juce::RangedAudioParameter& lp)
-        : aOn (on, [this] (float v) { isOn = v > 0.5f; repaint(); }, nullptr),
-          aHp (hp, [this] (float v) { fHp = v; repaint(); }, nullptr),
-          aLp (lp, [this] (float v) { fLp = v; repaint(); }, nullptr)
+    FilterView (juce::RangedAudioParameter& hp, juce::RangedAudioParameter& lp,
+                juce::RangedAudioParameter& hpSlope, juce::RangedAudioParameter& lpSlope)
+        : aHp (hp, [this] (float v) { fHp = v; repaint(); }, nullptr),
+          aLp (lp, [this] (float v) { fLp = v; repaint(); }, nullptr),
+          aHpSlope (hpSlope, [this] (float v) { sHp = v; repaint(); }, nullptr),
+          aLpSlope (lpSlope, [this] (float v) { sLp = v; repaint(); }, nullptr)
     {
-        aOn.sendInitialUpdate(); aHp.sendInitialUpdate(); aLp.sendInitialUpdate();
+        aHp.sendInitialUpdate(); aLp.sendInitialUpdate();
+        aHpSlope.sendInitialUpdate(); aLpSlope.sendInitialUpdate();
+    }
+
+    ~FilterView() override { endDrag(); }
+
+    void mouseMove (const juce::MouseEvent& e) override { setHover (sideAt (e.position.x)); }
+    void mouseExit (const juce::MouseEvent&) override   { setHover (Side::none); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) return;
+        dragSide = sideAt (e.position.x);
+        startSlope = dragSide == Side::hp ? sHp : sLp;
+        last = e.position; offset = 0.f;
+        repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragSide == Side::none) return;
+        const auto d = e.position - last;
+        last = e.position;
+        offset += (d.y + (dragSide == Side::hp ? d.x : -d.x)) * (e.mods.isShiftDown() ? 0.25f : 1.f);
+        const float v = juce::jlimit (6.f, 96.f, startSlope + 6.f * (float) juce::roundToInt (offset / 6.f));
+        if (! gesture)
+        {
+            if (v == startSlope) return;      // a plain click never changes the value
+            attachmentFor (dragSide).beginGesture();
+            gesture = true;
+        }
+        attachmentFor (dragSide).setValueAsPartOfGesture (v);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        endDrag();
+        setHover (contains (e.getPosition()) ? sideAt (e.position.x) : Side::none);
+        repaint();
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const Side side = sideAt (e.position.x);
+        if (e.mods.isPopupMenu()) return;
+        endDrag();
+        attachmentFor (side).setValueAsCompleteGesture (96.f);
     }
 
     void paint (juce::Graphics& g) override
@@ -178,7 +228,7 @@ public:
         g.fillRoundedRectangle (b, 16.f);
 
         const auto in = b.reduced (12.f, 10.f).withTrimmedBottom (12.f);
-        auto xOf = [&] (float f) { return in.getX() + std::log (f / 20.f) / std::log (1000.f) * in.getWidth(); };
+        auto xOf = [&] (float f) { return in.getX() + std::log (f / kViewMin) / std::log (kViewMax / kViewMin) * in.getWidth(); };
         g.setFont (font (10.f));
         for (float f : { 100.f, 1000.f, 10000.f })
         {
@@ -190,13 +240,14 @@ public:
         }
 
         juce::Path line;
-        const int steps = juce::jmax (8, (int) in.getWidth() / 2);
+        const int steps = juce::jmax (8, (int) in.getWidth());
         for (int i = 0; i <= steps; ++i)
         {
             const float t = (float) i / (float) steps;
-            const float f = 20.f * std::pow (1000.f, t);
-            const float lp = 1.f / (1.f + std::pow (f / fLp, 32.f));
-            const float hp = 1.f / (1.f + std::pow (fHp / f, 32.f));
+            const float f = kViewMin * std::pow (kViewMax / kViewMin, t);
+            // Butterworth power response: exponent = 2 * order = slope / 3
+            const float lp = 1.f / (1.f + std::pow (f / fLp, sLp / 3.f));
+            const float hp = 1.f / (1.f + std::pow (fHp / f, sHp / 3.f));
             const float db = juce::jlimit (-96.f, 0.f, 10.f * std::log10 (lp * hp + 1e-9f));
             const float y = in.getY() + (-db / 96.f) * (in.getHeight() - 2.f) + 1.f;
             const float x = in.getX() + t * in.getWidth();
@@ -204,14 +255,57 @@ public:
         }
         juce::Path fill (line);
         fill.lineTo (in.getRight(), in.getBottom()); fill.lineTo (in.getX(), in.getBottom()); fill.closeSubPath();
-        g.setColour ((isOn ? P.primary : P.outline).withAlpha (0.18f));
+        g.setColour (P.primary.withAlpha (0.18f));
         g.fillPath (fill);
-        g.setColour (isOn ? P.primary : P.outline);
-        g.strokePath (line, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const Side active = dragSide != Side::none ? dragSide : hoverSide;
+        g.setColour (P.primary);
+        g.strokePath (line, juce::PathStrokeType (active != Side::none ? 3.5f : 2.5f,
+                                                  juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (active != Side::none)
+        {
+            const bool isHp = active == Side::hp;
+            g.setColour (P.onSurfaceVariant);
+            g.setFont (font (11.f, true));
+            g.drawText (juce::String (isHp ? "HP " : "LP ") + juce::String (juce::roundToInt (isHp ? sHp : sLp)) + " dB/oct",
+                        in.withTrimmedTop (in.getHeight() - 16.f), juce::Justification::centred);
+        }
     }
 
 private:
-    bool isOn = false; float fHp = 20.f, fLp = 20000.f;
-    juce::ParameterAttachment aOn, aHp, aLp;
+    enum class Side { none, hp, lp };
+
+    // the view is wider than the knob range so that the slopes stay visible at 20 Hz / 20 kHz
+    static constexpr float kViewMin = 5.f, kViewMax = 80000.f;
+
+    // left of the middle of the two cutoffs = HP, right = LP
+    Side sideAt (float x) const
+    {
+        const float w = (float) getWidth() - 24.f;
+        const float mid = 12.f + std::log (std::sqrt (fHp * fLp) / kViewMin) / std::log (kViewMax / kViewMin) * w;
+        return x < mid ? Side::hp : Side::lp;
+    }
+
+    void setHover (Side s)
+    {
+        setMouseCursor (s == Side::none ? juce::MouseCursor::NormalCursor
+                                        : juce::MouseCursor::UpDownLeftRightResizeCursor);
+        if (s != hoverSide) { hoverSide = s; repaint(); }
+    }
+
+    juce::ParameterAttachment& attachmentFor (Side s) { return s == Side::hp ? aHpSlope : aLpSlope; }
+
+    void endDrag()
+    {
+        if (gesture) attachmentFor (dragSide).endGesture();
+        gesture = false;
+        dragSide = Side::none;
+    }
+
+    float fHp = 20.f, fLp = 20000.f, sHp = 96.f, sLp = 96.f;
+    float startSlope = 96.f, offset = 0.f;
+    juce::Point<float> last;
+    Side hoverSide = Side::none, dragSide = Side::none;
+    bool gesture = false;
+    juce::ParameterAttachment aHp, aLp, aHpSlope, aLpSlope;
 };
 }

@@ -78,6 +78,8 @@ inline juce::Font font (float h, bool bold = false)
 }
 
 inline bool& animationsEnabled() { static bool a = true; return a; }
+// Sample view of the OSC waveform: false = Waveform, true = Spectrogram (shared by every OSC page, remembered in the UI settings)
+inline bool& spectrogramView() { static bool s = false; return s; }
 // Hover / press scale target: with animations off the controls stay at 1.0
 inline float anim (float v) { return animationsEnabled() ? v : 1.f; }
 

@@ -2,11 +2,14 @@
 #pragma once
 #include "Theme.h"
 #include "../Dsp/SampleTypes.h"
+#include "../Dsp/Fft.h"
+#include <complex>
 
 namespace oto::ui
 {
 // Waveform with draggable Start / Loop Start / Loop End markers.
 // Loop markers are shown snapped to pitch marks, exactly where the engine will loop.
+// The sample can be shown as Waveform or as Spectrogram (setSpectrogram). The markers, playheads, zoom and scroll work the same in both.
 class WaveformView : public juce::Component
 {
 public:
@@ -21,6 +24,7 @@ public:
     }
 
     std::function<void()> onClickEmpty;
+    int reserveRight = 0;                        // width kept free at the bottom right (the Wave / Spec switch of the page)
     std::function<void (bool)> onPreview;      // left click on the waveform: down / up
 
     ~WaveformView() override { if (previewing && onPreview) onPreview (false); }
@@ -34,6 +38,16 @@ public:
     }
 
     void resized() override { rebuildPeaks(); }
+
+    // Waveform / Spectrogram
+    void setSpectrogram (bool on)
+    {
+        if (on == specMode) return;
+        specMode = on;
+        specDirty = true;
+        repaint();
+    }
+    bool isSpectrogram() const noexcept { return specMode; }
 
     void setPlayheads (const std::vector<float>& p)
     {
@@ -53,10 +67,10 @@ public:
         {
             g.setColour (P.onSurfaceVariant);
             g.setFont (font (15.f, true));
-            g.drawText (juce::String::fromUTF8 ("Drop an audio file here  /  click to open"), getLocalBounds(), juce::Justification::centred);
+            g.drawText (juce::String::fromUTF8 ("Drop an audio or video file here  /  click to open"), getLocalBounds(), juce::Justification::centred);
             g.setFont (font (12.5f));
             g.setColour (P.outline);
-            g.drawText ("WAV  AIFF  FLAC  MP3  OGG", getLocalBounds().withTrimmedTop (40), juce::Justification::centred);
+            g.drawText ("Audio: WAV  AIFF  FLAC  MP3  OGG     Video: MP4  MOV  MKV  WEBM  AVI", getLocalBounds().withTrimmedTop (40), juce::Justification::centred);
             return;
         }
 
@@ -67,15 +81,33 @@ public:
         g.saveState();
         g.reduceClipRegion (juce::Rectangle<float> (in.getX() - 1.f, 0.f, in.getWidth() + 2.f, (float) getHeight()).toNearestInt());
 
+        const bool spec = specMode;
+        if (spec) paintSpectrogram (g, in);
+
         // loop region
         const float xS = xOf (effStart()), xL = xOf (snap (vLs)), xE = xOf (snap (vLe));
         const float lx0 = juce::jmin (xL, xE), lx1 = juce::jmax (xL, xE);
-        g.setColour (loopOn ? P.tertiaryContainer.withAlpha (isDark() ? 0.9f : 0.75f) : P.containerHigh.withAlpha (0.5f));
-        g.fillRoundedRectangle (lx0, in.getY() - 4.f, lx1 - lx0, in.getHeight() + 8.f, 10.f);
+        if (! spec)
+        {
+            g.setColour (loopOn ? P.tertiaryContainer.withAlpha (isDark() ? 0.9f : 0.75f) : P.containerHigh.withAlpha (0.5f));
+            g.fillRoundedRectangle (lx0, in.getY() - 4.f, lx1 - lx0, in.getHeight() + 8.f, 10.f);
+        }
+        else
+        {
+            if (loopOn)       // the loop region is a light tint over the spectrogram
+            {
+                g.setColour (P.tertiaryContainer.withAlpha (isDark() ? 0.38f : 0.42f));
+                g.fillRect (juce::Rectangle<float> (lx0, in.getY(), lx1 - lx0, in.getHeight()).getIntersection (in));
+            }
+            // the part before Start is dimmed (the bars of the waveform are grey there)
+            const float sx1 = juce::jlimit (in.getX(), in.getRight(), xS);
+            g.setColour (P.container.withAlpha (0.55f));
+            g.fillRect (juce::Rectangle<float> (in.getX(), in.getY(), sx1 - in.getX(), in.getHeight()));
+        }
 
         // bars
         const float barW = 2.f, pitch = 3.f;
-        for (size_t i = 0; i < peaks.size(); ++i)
+        for (size_t i = 0; ! spec && i < peaks.size(); ++i)
         {
             const float x = in.getX() + (float) i * pitch;
             const float top = cy - peaks[i].second * in.getHeight() * 0.5f;
@@ -133,10 +165,10 @@ public:
                     getLocalBounds().withTrimmedLeft (16).withTrimmedBottom (4), juce::Justification::bottomLeft);
 #if JUCE_MAC
         g.drawText (getWidth() >= 900 ? "S start   L / R loop   Cmd+click narrow loop + on   Click: set Start + play   Wheel: zoom   Shift+Wheel: scroll"
-                                      : "S start   L / R loop   Cmd+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16).withTrimmedBottom (4), juce::Justification::bottomRight);
+                                      : "S start   L / R loop   Cmd+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16 + reserveRight).withTrimmedBottom (4), juce::Justification::bottomRight);
 #else
         g.drawText (getWidth() >= 900 ? "S start   L / R loop   Ctrl+click narrow loop + on   Click: set Start + play   Wheel: zoom   Shift+Wheel: scroll"
-                                      : "S start   L / R loop   Ctrl+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16).withTrimmedBottom (4), juce::Justification::bottomRight);
+                                      : "S start   L / R loop   Ctrl+click narrow loop   Wheel: zoom", getLocalBounds().withTrimmedRight (16 + reserveRight).withTrimmedBottom (4), juce::Justification::bottomRight);
 #endif
     }
 
@@ -304,8 +336,190 @@ private:
         }
         return best;
     }
+
+    // ---------------- Spectrogram ----------------
+    // Short-time Fourier transform of the visible part of the sample (mono mix, Hann window, one column per pixel).
+    // The frequency axis is log-like (mel type: ln (1 + f / 700)), so the low range does not take a large part of the height.
+    // The level is relative to the peak of the sample (0 dB = a sine wave at the peak level).
+    // Every pixel is the value of one FFT bin (no smoothing between pixels); the level only changes the colour.
+    static double specU (double hz) { return std::log (1.0 + hz / (double) kSpecF0); }
+    static double specHz (double u) { return (double) kSpecF0 * (std::exp (u) - 1.0); }
+    static constexpr float kSpecMinHz = 40.f, kSpecRangeDb = 66.f, kSpecF0 = 700.f;
+
+    void rebuildSpec()
+    {
+        specDirty = false;
+        specVals.clear();
+        specCols = specRows = 0;
+        specImage = juce::Image();
+        specImgOk = false;
+        if (! specMode || data == nullptr || data->source == nullptr || data->numSamples() == 0 || getWidth() < 40) return;
+
+        const auto in = inner();
+        const int cols = juce::jlimit (1, 2400, (int) in.getWidth());      // one column per pixel: no scaling, so no blur
+        const int rows = juce::jlimit (16, 1200, (int) in.getHeight());
+        const int N = data->numSamples();
+        const double sr = juce::jmax (8000.0, data->source->sampleRate);
+        const int fftN = sr > 60000.0 ? 8192 : 4096;      // narrow bins: close frequency components stay apart
+        const int half = fftN / 2;
+        specMaxHz = (float) juce::jmin (sr * 0.5, 20000.0);
+
+        if (specFft == nullptr || specFft->size() != fftN)
+        {
+            specFft = std::make_unique<oto::Fft> (fftN);
+            specWin.assign ((size_t) fftN, 0.0);
+            for (int i = 0; i < fftN; ++i)
+                specWin[(size_t) i] = 0.5 - 0.5 * std::cos (6.283185307179586 * (double) i / (double) fftN);
+        }
+        double winSum = 0.0;
+        for (double w : specWin) winSum += w;
+
+        // first and last bin (as a position) of every row of the picture; row 0 is the highest frequency
+        std::vector<double> binLo ((size_t) rows), binHi ((size_t) rows);
+        const double u0 = specU ((double) kSpecMinHz), u1 = specU ((double) specMaxHz);
+        for (int r = 0; r < rows; ++r)
+        {
+            const double fHi = specHz (u0 + (u1 - u0) * (1.0 - (double) r / (double) rows));
+            const double fLo = specHz (u0 + (u1 - u0) * (1.0 - (double) (r + 1) / (double) rows));
+            binHi[(size_t) r] = juce::jmin ((double) half, fHi * (double) fftN / sr);
+            binLo[(size_t) r] = juce::jmin (binHi[(size_t) r], fLo * (double) fftN / sr);
+        }
+
+        const int nch = data->numChannels();
+        const double inv = nch > 0 ? 1.0 / (double) nch : 0.0;
+        const double norm = 2.0 / juce::jmax (1.0e-9, winSum) / (double) juce::jmax (1.0e-6f, data->peak);
+        const double first = viewStart * (double) N, span = viewSpan * (double) N;
+
+        std::vector<std::complex<double>> buf ((size_t) fftN);
+        std::vector<float> mag ((size_t) half + 1);
+        specVals.assign ((size_t) cols * (size_t) rows, 0);
+
+        for (int c = 0; c < cols; ++c)
+        {
+            const int centre = (int) (first + span * ((double) c + 0.5) / (double) cols);
+            const int s0 = centre - half;
+            for (int k = 0; k < fftN; ++k)
+            {
+                const int idx = s0 + k;
+                double v = 0.0;
+                if (idx >= 0 && idx < N)
+                {
+                    for (int ch = 0; ch < nch; ++ch) v += (double) data->channels[(size_t) ch][(size_t) idx];
+                    v *= inv;
+                }
+                buf[(size_t) k] = std::complex<double> (v * specWin[(size_t) k], 0.0);
+            }
+            specFft->forward (buf.data());
+            for (int b = 0; b <= half; ++b) mag[(size_t) b] = (float) (std::abs (buf[(size_t) b]) * norm);
+
+            for (int r = 0; r < rows; ++r)
+            {
+                const double lo = binLo[(size_t) r], hi = binHi[(size_t) r];
+                float m = 0.f;
+                if (hi - lo < 1.0)       // fewer than one bin in this row: the nearest bin (no interpolation)
+                    m = mag[(size_t) juce::jlimit (0, half, (int) std::lround (0.5 * (lo + hi)))];
+                else                      // several bins: the strongest one
+                {
+                    const int b0 = juce::jmax (0, (int) std::ceil (lo)), b1 = juce::jmin (half, (int) std::floor (hi));
+                    for (int b = b0; b <= b1; ++b) m = juce::jmax (m, mag[(size_t) b]);
+                }
+                const float db = 20.f * std::log10 (m + 1.0e-7f);
+                const float v = juce::jlimit (0.f, 1.f, (db + kSpecRangeDb) / kSpecRangeDb);
+                specVals[(size_t) c * (size_t) rows + (size_t) r] = (juce::uint8) (v * 255.f + 0.5f);
+            }
+        }
+        specCols = cols;
+        specRows = rows;
+    }
+
+    // The picture is made from the levels with the colours of the current theme (quiet = card colour, loud = accent, loudest = text colour)
+    void ensureSpecImage()
+    {
+        if (specCols <= 0 || specRows <= 0) return;
+        if (specImgOk && specImgDark == isDark() && juce::exactlyEqual (specImgHue, accentHue())) return;
+
+        const auto& P = pal();
+        // Flat look: the level is the opacity of a calm accent colour over the card colour. Quiet = card colour (nothing is drawn
+        // below a threshold), loud = accent, loudest = accent a little lighter (darker in the light theme). No glow, no blur.
+        const juce::Colour accent = P.primary.withMultipliedSaturation (0.75f);
+        const juce::Colour top = accent.interpolatedWith (P.onSurface, 0.22f);
+        juce::Colour lut[256];
+        for (int i = 0; i < 256; ++i)
+        {
+            const float v = (float) i / 255.f;
+            const float a = std::pow (juce::jlimit (0.f, 1.f, (v - 0.16f) / 0.84f), 1.5f);
+            lut[i] = P.container.interpolatedWith (accent, juce::jmin (1.f, a / 0.8f))
+                                .interpolatedWith (top, juce::jlimit (0.f, 1.f, (a - 0.8f) / 0.2f));
+        }
+
+        specImage = juce::Image (juce::Image::RGB, specCols, specRows, false);
+        {
+            juce::Image::BitmapData bd (specImage, juce::Image::BitmapData::writeOnly);
+            for (int x = 0; x < specCols; ++x)
+                for (int y = 0; y < specRows; ++y)
+                    bd.setPixelColour (x, y, lut[specVals[(size_t) x * (size_t) specRows + (size_t) y]]);
+        }
+        specImgOk = true;
+        specImgDark = isDark();
+        specImgHue = accentHue();
+    }
+
+    void paintSpectrogram (juce::Graphics& g, juce::Rectangle<float> in)
+    {
+        if (specDirty) rebuildSpec();
+        ensureSpecImage();
+        const auto& P = pal();
+
+        g.saveState();
+        juce::Path clip;
+        clip.addRoundedRectangle (in, 8.f);
+        g.reduceClipRegion (clip);
+        if (specImgOk && specImage.isValid())
+        {
+            g.drawImageAt (specImage, juce::roundToInt (in.getX()), juce::roundToInt (in.getY()));
+        }
+        else
+        {
+            g.setColour (P.containerHigh.withAlpha (0.5f));
+            g.fillRect (in);
+        }
+
+        // frequency grid and labels
+        if (specMaxHz > kSpecMinHz)
+        {
+            struct Line { float hz; const char* text; };
+            static const Line lines[] = { { 100.f, "100" }, { 200.f, "200" }, { 500.f, "500" }, { 1000.f, "1k" },
+                                          { 2000.f, "2k" }, { 5000.f, "5k" }, { 10000.f, "10k" } };
+            const double u0 = specU ((double) kSpecMinHz), u1 = specU ((double) specMaxHz);
+            g.setFont (font (10.f, true));
+            float lastTagY = 1.0e9f;      // centre of the label drawn last (the lines are walked from low to high frequency)
+            for (const auto& ln : lines)
+            {
+                if (ln.hz <= kSpecMinHz || ln.hz >= specMaxHz * 0.98f) continue;
+                const float y = in.getBottom() - in.getHeight() * (float) ((specU ((double) ln.hz) - u0) / (u1 - u0));
+                g.setColour (P.onSurface.withAlpha (0.06f));
+                g.fillRect (in.getX(), std::floor (y), in.getWidth(), 1.f);
+                if (lastTagY - y < 16.f) continue;      // the label would overlap the one below it (e.g. 100 and 200 in a low view): the line stays, the label is left out
+                lastTagY = y;
+                const auto tag = juce::Rectangle<float> (in.getX() + 4.f, y - 7.f, 26.f, 14.f);
+                g.setColour (P.container.withAlpha (0.75f));
+                g.fillRoundedRectangle (tag, 5.f);
+                g.setColour (P.onSurfaceVariant);
+                g.drawText (ln.text, tag, juce::Justification::centred);
+            }
+        }
+        g.restoreState();
+    }
+
     // Bars of the visible range only (min / max per column), normalised with the peak of the whole sample
+    // Spectrogram helpers follow below; rebuildPeaks() refreshes both views
     void rebuildPeaks()
+    {
+        rebuildBars();
+        specDirty = true;            // the spectrogram is rebuilt when it is painted (once, even after several changes)
+        if (specMode) repaint();
+    }
+    void rebuildBars()
     {
         peaks.clear();
         if (data == nullptr || data->numSamples() == 0 || getWidth() < 40) return;
@@ -330,6 +544,17 @@ private:
     std::shared_ptr<const oto::SampleData> data;
     juce::String sampleName;
     std::vector<std::pair<float, float>> peaks;   // (min, max) normalised
+
+    // Spectrogram (only built while it is shown)
+    bool specMode = false, specDirty = true;
+    std::vector<juce::uint8> specVals;            // level 0..255, column by column (row 0 = highest frequency)
+    int specCols = 0, specRows = 0;
+    float specMaxHz = 20000.f;
+    std::unique_ptr<oto::Fft> specFft;
+    std::vector<double> specWin;
+    juce::Image specImage;
+    bool specImgOk = false, specImgDark = false;
+    float specImgHue = -1.f;
     float vStart = 0.f, vLs = 0.35f, vLe = 0.65f;
     bool loopOn = false;
     int dragging = 0;

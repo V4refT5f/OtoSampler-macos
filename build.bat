@@ -76,7 +76,7 @@ echo.
 echo [1/2] Configure: %GEN%  (build folder: %BDIR%)
 echo       JUCE is downloaded with Git on the first run. This can take a few minutes.
 set "STEP=configure"
-cmake -S "%~dp0." -B "%BDIR%" -G "%GEN%" -A x64 %CFG_EXTRA% %JUCE_OPT%
+cmake -S "%~dp0." -B "%BDIR%" -G "%GEN%" -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %CFG_EXTRA% %JUCE_OPT%
 if errorlevel 1 goto :fail
 
 echo.
@@ -126,7 +126,7 @@ exit /b 0
 :fail
 echo.
 echo ===== Build failed =====
-if "%STEP%"=="configure" cmake -S "%~dp0." -B "%BDIR%" -G "%GEN%" -A x64 %CFG_EXTRA% %JUCE_OPT% > "%LOG%" 2>&1
+if "%STEP%"=="configure" cmake -S "%~dp0." -B "%BDIR%" -G "%GEN%" -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %CFG_EXTRA% %JUCE_OPT% > "%LOG%" 2>&1
 if "%STEP%"=="build" cmake --build "%BDIR%" --config %CONFIG% > "%LOG%" 2>&1
 if exist "%LOG%" (
     echo Full log: %LOG%

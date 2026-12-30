@@ -34,8 +34,11 @@ public:
     }
 
     // parentBounds: area the menu must stay inside. anchor: top-left corner wanted for the menu (parent coordinates)
-    void show (juce::Rectangle<int> parentBounds, juce::Point<int> anchor, std::vector<Item> list)
+    void show (juce::Rectangle<int> parentBounds, juce::Point<int> anchor, std::vector<Item> list, bool takeFocus = true)
     {
+        // takeFocus = false: the menu serves a text box, which must keep the focus (and its selection)
+        keepFocus = ! takeFocus;
+        setMouseClickGrabsKeyboardFocus (takeFocus);
         items = std::move (list);
         ys.clear();
         float y = (float) kPad + 8.f;
@@ -51,8 +54,8 @@ public:
         if (animationsEnabled()) { alphaT = 0.f; sc.snap (0.88f); }
         else { alphaT = 1.f; sc.snap (1.f); itemT = 1.f; }
         setVisible (true);
-        toFront (true);
-        grabKeyboardFocus();
+        toFront (takeFocus);
+        if (takeFocus) grabKeyboardFocus();
         wake();
     }
 
@@ -66,6 +69,7 @@ public:
     }
 
     bool isOpen() const noexcept { return open && isVisible(); }
+    bool isForTextBox() const noexcept { return keepFocus; }
 
     bool hitTest (int x, int y) override { return menuBox().contains ((float) x, (float) y); }
 
@@ -95,10 +99,14 @@ public:
         }
 
         g.setFont (font (13.5f));
+        // the items appear one after another; the delay shrinks with the number of items so that the last one always ends fully visible
+        const float count = (float) items.size();
+        const float step = juce::jmin (0.17f, 1.2f / juce::jmax (1.f, count));
+        const float span = 1.f + juce::jmax (0.f, count - 1.f) * step;
         for (size_t i = 0; i < items.size(); ++i)
         {
             const auto& it = items[i];
-            const float t = juce::jlimit (0.f, 1.f, itemT * 1.7f - (float) i * 0.17f);
+            const float t = juce::jlimit (0.f, 1.f, itemT * span - (float) i * step);
             const float e = t * t * (3.f - 2.f * t);
             const float y = ys[i] + (1.f - e) * 7.f;       // slides up while it appears
 
@@ -236,7 +244,7 @@ private:
     std::vector<Item> items;
     std::vector<float> ys;               // top of every item (component coordinates)
     int menuH = 0, hover = -1, pressed = -1;
-    bool open = false;
+    bool open = false, keepFocus = false;
     float alphaT = 0.f, itemT = 0.f, hlA = 0.f;
     Spring sc { 1.f, 0.f }, hlY;
 };

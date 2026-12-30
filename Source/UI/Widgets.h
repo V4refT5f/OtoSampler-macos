@@ -4,6 +4,57 @@
 
 namespace oto::ui
 {
+// Implemented by the editor: context menu of a value box (the box keeps the keyboard focus while it is open)
+struct TextMenuHost
+{
+    virtual ~TextMenuHost() = default;
+    virtual void showTextMenu (juce::TextEditor& box, juce::Point<int> pos) = 0;
+    virtual bool textMenuKey (const juce::KeyPress&) = 0;
+    virtual void hideTextMenu() = 0;
+};
+
+// Text box of a knob. A right click asks the editor for its own context menu instead of the stock JUCE popup.
+class ValueBox : public juce::TextEditor
+{
+public:
+    using juce::TextEditor::newTransaction;
+
+    std::function<void (juce::Point<int>)> onContext;
+    std::function<bool (const juce::KeyPress&)> onMenuKey;   // keys go to the open menu first
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        popupClick = e.mods.isPopupMenu();
+        if (popupClick) { if (onContext) onContext (e.getPosition()); return; }
+        juce::TextEditor::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! popupClick) juce::TextEditor::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! popupClick) juce::TextEditor::mouseUp (e); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextEditor::mouseDoubleClick (e); }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (onMenuKey && onMenuKey (k)) return true;
+        return juce::TextEditor::keyPressed (k);
+    }
+
+    // rounded like the buttons and panels
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (pal().containerHigh);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), radius());
+        juce::TextEditor::paint (g);
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        g.setColour (pal().primary);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.75f), radius() - 0.75f, 1.5f);
+    }
+
+private:
+    float radius() const { return (float) getHeight() * 0.5f; }
+    bool popupClick = false;
+};
+
 // ------------------------- Knob -------------------------
 class Knob : public AnimatedBase
 {
@@ -95,6 +146,11 @@ public:
             attachment.setValueAsCompleteGesture (param.convertFrom0to1 (param.getDefaultValue()));
             return;
         }
+        if (juce::Rectangle<int> (0, 72, getWidth(), 20).contains (e.getPosition()))   // left click on the number = type a value
+        {
+            openTextBox();
+            return;
+        }
         pressed = true; dragStart = normTarget;
         attachment.beginGesture();
         e.source.enableUnboundedMouseMovement (true);
@@ -119,7 +175,7 @@ public:
     }
     void mouseDoubleClick (const juce::MouseEvent& e) override   // double click = reset to the default value
     {
-        if (e.mods.isPopupMenu()) return;
+        if (e.mods.isPopupMenu() || juce::Rectangle<int> (0, 72, getWidth(), 20).contains (e.getPosition())) return;
         const float def = param.convertFrom0to1 (param.getDefaultValue());
         if (pressed) { attachment.setValueAsPartOfGesture (def); dragStart = normTarget; }
         else         attachment.setValueAsCompleteGesture (def);
@@ -186,14 +242,18 @@ private:
 
     void openTextBox()
     {
-        box = std::make_unique<juce::TextEditor>();
+        if (box != nullptr) { box->grabKeyboardFocus(); return; }
+        box = std::make_unique<ValueBox>();
+        box->setPopupMenuEnabled (false);
+        box->onContext = [this] (juce::Point<int> p) { if (auto* h = findParentComponentOfClass<TextMenuHost>()) h->showTextMenu (*box, p); };
+        box->onMenuKey = [this] (const juce::KeyPress& k) { auto* h = findParentComponentOfClass<TextMenuHost>(); return h != nullptr && h->textMenuKey (k); };
         const auto& P = pal();
         box->setFont (font (13.f, true));
         box->setJustification (juce::Justification::centred);
-        box->setColour (juce::TextEditor::backgroundColourId, P.containerHigh);
+        box->setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+        box->setIndents (4, 0);
+        box->setBorder ({});
         box->setColour (juce::TextEditor::textColourId, P.onSurface);
-        box->setColour (juce::TextEditor::outlineColourId, P.primary);
-        box->setColour (juce::TextEditor::focusedOutlineColourId, P.primary);
         box->setColour (juce::CaretComponent::caretColourId, P.primary);
         box->setColour (juce::TextEditor::highlightColourId, P.primaryContainer);
         box->setColour (juce::TextEditor::highlightedTextColourId, P.onPrimaryContainer);
@@ -215,6 +275,7 @@ private:
         juce::MessageManager::callAsync ([safe, text, commit]
         {
             if (safe == nullptr || safe->box == nullptr) return;
+            if (auto* h = safe->findParentComponentOfClass<TextMenuHost>()) h->hideTextMenu();
             safe->box.reset();
             if (commit)
             {
@@ -233,7 +294,7 @@ private:
     float normTarget = 0.f, normDisp = 0.f, dragStart = 0.f, hoverMix = 0.f, wheelAcc = 0.f;
     bool hover = false, pressed = false;
     Spring scale { 1.f, 0.f };
-    std::unique_ptr<juce::TextEditor> box;
+    std::unique_ptr<ValueBox> box;
     juce::ParameterAttachment attachment;
 };
 
@@ -344,6 +405,152 @@ private:
     int index = 0;
     Spring pos;
     juce::ParameterAttachment attachment;
+};
+
+// ------------------------- Segmented switch without a parameter (Wave / Spec) -------------------------
+// The pill is a "liquid" blob: its leading edge runs ahead and the trailing edge follows, so it stretches while it travels and
+// then settles with a small bounce. It never leaves the track (an overshoot at the first / last item pushes the whole pill back
+// inside instead of cutting one side off). Pressing squeezes the pill, hovering lights the item under the pointer and the label
+// that the pill covers pops a little.
+class SegmentedBase : public AnimatedBase
+{
+public:
+    int getIndex() const noexcept { return index; }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& P = pal();
+        const auto b = getLocalBounds().toFloat();
+        const int n = items.size();
+        if (n <= 0) return;
+        const float w = b.getWidth() / (float) n, h = b.getHeight();
+
+        if (filledTrack) { g.setColour (P.container); g.fillRoundedRectangle (b, h * 0.5f); }
+        else             { g.setColour (P.outline); g.drawRoundedRectangle (b.reduced (0.5f), h * 0.5f, 1.f); }
+
+        if (hoverShown >= 0 && hoverShown != index && hoverA > 0.01f)
+        {
+            g.setColour (P.onSurface.withAlpha (0.09f * hoverA));
+            g.fillRoundedRectangle (juce::Rectangle<float> ((float) hoverShown * w + 3.f, 3.f, w - 6.f, h - 6.f), (h - 6.f) * 0.5f);
+        }
+
+        // pill: keep its width, but never outside the track
+        float l = left.x, r = right.x;
+        if (l < 0.f)        { r -= l; l = 0.f; }
+        if (r > (float) n)  { l -= r - (float) n; r = (float) n; }
+        l = juce::jmax (0.f, l);
+        const float stretch = juce::jlimit (0.f, 1.f, (r - l) - 1.f);          // how much longer than one item
+        const float sq = juce::jlimit (0.f, 1.f, press.x);
+        const float inX = 3.f + 1.8f * sq, inY = 3.f + 1.6f * stretch + 1.4f * sq;   // longer -> a bit thinner, pressed -> smaller
+        const auto pill = juce::Rectangle<float> (l * w + inX, inY, juce::jmax (6.f, (r - l) * w - 2.f * inX), juce::jmax (6.f, h - 2.f * inY));
+        g.setColour (filledTrack ? P.primary : P.primaryContainer);
+        g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+
+        g.setFont (font (fontSize, true));
+        const auto selCol = filledTrack ? P.onPrimary : P.onPrimaryContainer;
+        for (int i = 0; i < n; ++i)
+        {
+            const float cover = juce::jlimit (0.f, 1.f, juce::jmin (r, (float) i + 1.f) - juce::jmax (l, (float) i));   // how much of the item the pill covers
+            const auto cell = juce::Rectangle<float> ((float) i * w, 0.f, w, h);
+            g.saveState();
+            const float s = 1.f + 0.06f * cover * (1.f - sq);
+            g.addTransform (juce::AffineTransform::scale (s, s, cell.getCentreX(), cell.getCentreY()));
+            g.setColour (P.onSurfaceVariant.interpolatedWith (selCol, cover));
+            g.drawText (items[i], cell, juce::Justification::centred);
+            g.restoreState();
+        }
+    }
+
+    void mouseEnter (const juce::MouseEvent& e) override { setHover (itemAt (e.x)); }
+    void mouseMove (const juce::MouseEvent& e) override { setHover (itemAt (e.x)); }
+    void mouseExit (const juce::MouseEvent&) override { setHover (-1); }
+    void mouseDown (const juce::MouseEvent&) override { pressed = true; wake(); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        pressed = false;
+        wake();
+        if (! getLocalBounds().contains (e.getPosition())) return;
+        select (itemAt (e.x));
+    }
+
+protected:
+    SegmentedBase (juce::StringArray names, bool filled, float fontPx)
+        : items (std::move (names)), filledTrack (filled), fontSize (fontPx)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    virtual void select (int i) = 0;                  // the user picked item i
+    void snapPill() { left.snap ((float) index); right.snap ((float) index + 1.f); press.snap (0.f); }
+
+    int itemAt (int x) const
+    {
+        return juce::jlimit (0, juce::jmax (0, items.size() - 1), (int) ((float) x / ((float) juce::jmax (1, getWidth()) / (float) juce::jmax (1, items.size()))));
+    }
+    void setHover (int i)
+    {
+        if (i == hoverIdx) return;
+        hoverIdx = i;
+        if (i >= 0) hoverShown = i;
+        wake();
+    }
+
+    juce::StringArray items;
+    int index = 0;
+
+private:
+    bool stepAnimation (float dt) override
+    {
+        const float tl = (float) index, tr = (float) index + 1.f;
+        const bool toRight = (float) index + 0.5f >= 0.5f * (left.x + right.x);
+        // the edge that leads is stiff and lightly damped (runs ahead and bounces), the other one follows lazily
+        constexpr float kLead = 640.f, cLead = 25.f, kTrail = 220.f, cTrail = 20.f;
+        right.step (tr, toRight ? kLead : kTrail, toRight ? cLead : cTrail, dt);
+        left.step  (tl, toRight ? kTrail : kLead, toRight ? cTrail : cLead, dt);
+        const float pt = (pressed && animationsEnabled()) ? 1.f : 0.f;
+        press.step (pt, 700.f, 34.f, dt);
+
+        const float ht = hoverIdx >= 0 ? 1.f : 0.f;
+        if (animationsEnabled()) hoverA += (ht - hoverA) * 0.18f; else hoverA = ht;
+        const bool hoverBusy = std::abs (hoverA - ht) > 0.01f;
+        if (! hoverBusy) hoverA = ht;
+
+        return ! left.settled (tl) || ! right.settled (tr) || ! press.settled (pt) || hoverBusy;
+    }
+
+    bool filledTrack;
+    float fontSize;
+    bool pressed = false;
+    int hoverIdx = -1, hoverShown = -1;
+    float hoverA = 0.f;
+    Spring left, right, press;
+};
+
+// Segmented selector that is not bound to a parameter (plain callback). Animated pill (see SegmentedBase).
+class SegmentedChoice : public SegmentedBase
+{
+public:
+    std::function<void (int)> onChange;
+
+    explicit SegmentedChoice (juce::StringArray names) : SegmentedBase (std::move (names), false, 12.5f) { snapPill(); }
+
+    // without animation and without a callback
+    void setIndexImmediate (int i)
+    {
+        index = juce::jlimit (0, juce::jmax (0, items.size() - 1), i);
+        snapPill();
+        repaint();
+    }
+    void setIndex (int i, bool notify)
+    {
+        i = juce::jlimit (0, juce::jmax (0, items.size() - 1), i);
+        if (i == index) return;
+        index = i;
+        wake();
+        if (notify && onChange) onChange (index);
+    }
+private:
+    void select (int i) override { setIndex (i, true); }
 };
 
 // ------------------------- Buttons -------------------------

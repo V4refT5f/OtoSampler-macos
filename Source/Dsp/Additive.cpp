@@ -596,8 +596,7 @@ std::shared_ptr<AdditiveModel> analyzeAdditive (const std::vector<std::vector<fl
 std::shared_ptr<const AdditiveData> filterAdditive (const AdditiveModel& M, const FilterSettings& fs, double sr)
 {
     if (! M.valid()) return nullptr;
-    const bool useHp = fs.on && fs.hp > 20.5f;
-    const bool useLp = fs.on && fs.lp < 19990.f && fs.lp < (float) (sr * 0.45);
+    const bool useHp = fs.useHp(), useLp = fs.useLp (sr);
     if (! useHp && ! useLp) return M.data;
 
     auto out = std::make_shared<AdditiveData> (*M.data);
@@ -606,8 +605,8 @@ std::shared_ptr<const AdditiveData> filterAdditive (const AdditiveModel& M, cons
     constexpr int G = 4096;
     std::vector<float> gmag ((size_t) G + 2), gph ((size_t) G + 2);
     ButterworthCascade hp, lp;
-    hp.set (1, sr, fs.hp);
-    lp.set (0, sr, fs.lp);
+    hp.set (1, sr, fs.hp, fs.hpOrder);
+    lp.set (0, sr, fs.lp, fs.lpOrder);
     double prev = 0.0;
     for (int g = 0; g <= G; ++g)
     {

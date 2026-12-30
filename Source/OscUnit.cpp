@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "OscUnit.h"
+#include "Media/VideoAudio.h"
 
 namespace oto
 {
@@ -44,9 +45,10 @@ OscUnit::OscUnit (juce::AudioProcessorValueTreeState& s, int index, juce::Thread
     pVibRate = get (ids::vibRate); pVibDepth = get (ids::vibDepth); pVibDelay = get (ids::vibDelay);
     pGlide = get (ids::glide); pMono = get (ids::mono); pBend = get (ids::bendRange);
     pPreOn = get (ids::preOn); pPreHp = get (ids::preHp); pPreLp = get (ids::preLp);
+    pPreHpSlope = get (ids::preHpSlope); pPreLpSlope = get (ids::preLpSlope);
     pUniVoices = get (ids::uniVoices); pUniDetune = get (ids::uniDetune);
 
-    for (auto* id : { ids::preOn, ids::preHp, ids::preLp })
+    for (auto* id : { ids::preOn, ids::preHp, ids::preLp, ids::preHpSlope, ids::preLpSlope })
         apvts.addParameterListener (oscParamId (id, idx), this);
 
     for (auto& p : playheads) p.store (-1.f);
@@ -54,7 +56,7 @@ OscUnit::OscUnit (juce::AudioProcessorValueTreeState& s, int index, juce::Thread
 
 OscUnit::~OscUnit()
 {
-    for (auto* id : { ids::preOn, ids::preHp, ids::preLp })
+    for (auto* id : { ids::preOn, ids::preHp, ids::preLp, ids::preHpSlope, ids::preLpSlope })
         apvts.removeParameterListener (oscParamId (id, idx), this);
 }
 
@@ -145,9 +147,11 @@ std::shared_ptr<SampleData> OscUnit::buildSampleData (std::shared_ptr<const Samp
 FilterSettings OscUnit::readFilterSettings() const
 {
     FilterSettings f;
-    f.on = pPreOn->load() > 0.5f;
+    f.on = true;      // always active; with HP at 20 Hz, LP at 20 kHz and 96 dB/oct the sample is not touched
     f.hp = pPreHp->load();
     f.lp = pPreLp->load();
+    f.hpOrder = juce::roundToInt (pPreHpSlope->load() / 6.f);
+    f.lpOrder = juce::roundToInt (pPreLpSlope->load() / 6.f);
     return f;
 }
 
@@ -166,7 +170,7 @@ void OscUnit::publish (std::shared_ptr<const SampleData> d, bool newSource)
 void OscUnit::loadSampleFromFile (const juce::File& f, bool autoOptimize)
 {
     auto mb = std::make_shared<juce::MemoryBlock>();
-    if (! f.loadFileAsData (*mb)) return;
+    if (! loadSampleFileData (f, *mb)) return;      // a video file gives the WAV of its sound
     loadSampleFromMemory (mb, f.getFullPathName(), f.getFileName(), autoOptimize);
 }
 

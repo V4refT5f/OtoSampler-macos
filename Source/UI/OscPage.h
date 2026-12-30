@@ -3,6 +3,8 @@
 #include "../PluginProcessor.h"
 #include "Widgets.h"
 #include "WaveformView.h"
+#include "../Settings.h"
+#include "../Media/VideoAudio.h"
 #include "Panels.h"
 
 namespace oto::ui
@@ -29,16 +31,16 @@ public:
           kUniVoices (P (ids::uniVoices), "Voice"), kUniDetune (P (ids::uniDetune), "Detune"),
           swNormalize (P (ids::normalize), "Normalize"), swFormant (P (ids::formantHold), "Formant Hold"),
           swSpeed (P (ids::speedHold), "Speed Hold"), swFlatten (P (ids::flatten), "Pitch Flatten"), swLoop (P (ids::loopOn)),
-          swMono (P (ids::mono), "Mono"), swPre (P (ids::preOn)), swOn (P (ids::oscOn), "OSC On"),
-          filterView (P (ids::preOn), P (ids::preHp), P (ids::preLp))
+          swMono (P (ids::mono), "Mono"), swOn (P (ids::oscOn), "OSC On"),
+          filterView (P (ids::preHp), P (ids::preLp), P (ids::preHpSlope), P (ids::preLpSlope))
     {
         setInterceptsMouseClicks (false, true);
 
         for (juce::Component* c : std::initializer_list<juce::Component*> {
-                 &wave, &autoRootBtn,
+                 &wave, &segView, &autoRootBtn,
                  &kRoot, &kPitch, &kFine, &kVolume, &kStart, &kVel, &kA, &kD, &kS, &kR,
                  &kXfade, &kVibRate, &kVibDepth, &kVibDelay, &kGlide, &kBend, &kDenoise, &kFormant, &kHp, &kLp, &kUniVoices, &kUniDetune,
-                 &swNormalize, &swFormant, &swSpeed, &swFlatten, &swLoop, &swMono, &swPre, &swOn, &filterView })
+                 &swNormalize, &swFormant, &swSpeed, &swFlatten, &swLoop, &swMono, &swOn, &filterView })
             addAndMakeVisible (c);
 
         kStart.limitValue = [this] (float v) { return juce::jmin (v, proc.osc (idx).getStartLimit()); };
@@ -47,6 +49,17 @@ public:
         kUniVoices.dragPixels = 160.f;   // 1..8 voices: about 23 pixels per voice
 
         autoRootBtn.onClick = [this] { autoDetectRoot(); };
+        // Wave / Spec: switches the sample view between the waveform and the spectrogram (shared by all OSCs)
+        segView.setVisible (false);
+        segView.setIndexImmediate (spectrogramView() ? 1 : 0);
+        segView.onChange = [this] (int i)
+        {
+            spectrogramView() = (i == 1);
+            oto::saveSpectrogramSetting (i == 1);
+            wave.setSpectrogram (i == 1);
+        };
+        wave.setSpectrogram (spectrogramView());
+        wave.reserveRight = kViewW + 8;
         wave.onClickEmpty = [this] { openFileChooser(); };
         wave.onPreview = [this] (bool on) { if (on) proc.osc (idx).startPreview(); else proc.osc (idx).stopPreview(); };
     }
@@ -56,11 +69,21 @@ public:
     {
         proc.osc (idx).getPlayheads (playheadBuf);
         wave.setPlayheads (playheadBuf);
+
+        // another OSC page may have changed the view
+        if (wave.isSpectrogram() != spectrogramView())
+        {
+            wave.setSpectrogram (spectrogramView());
+            segView.setIndexImmediate (spectrogramView() ? 1 : 0);
+        }
+
         const int v = proc.osc (idx).getSampleVersion();
         if (v != lastVersion)
         {
             lastVersion = v;
-            wave.setData (proc.osc (idx).getSampleData(), proc.osc (idx).getSampleName());
+            const auto data = proc.osc (idx).getSampleData();
+            wave.setData (data, proc.osc (idx).getSampleName());
+            segView.setVisible (data != nullptr);       // the Wave / Spec switch only exists while a sample is loaded
         }
     }
 
@@ -72,7 +95,7 @@ public:
 
     void openFileChooser()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Select a sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser = std::make_unique<juce::FileChooser> ("Select a sample or a video", juce::File(), sampleFileFilter());
         juce::Component::SafePointer<OscPage> safe (this);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [safe] (const juce::FileChooser& fc)
@@ -103,6 +126,7 @@ public:
     {
         const int M = 16, G = 8;
         wave.setBounds (M, 64 + kBarH, W - 2 * M, 176 + extra);
+        segView.setBounds (wave.getRight() - 12 - kViewW, wave.getBottom() - 4 - 30 + 1, kViewW, 28);
 
         // OSC On: the same toggle as the others, at the right end of the OSC bar row (outside the tabs)
         swOn.setBounds (W - M - swOn.getIdealWidth(), 62 + 20 - 14, swOn.getIdealWidth(), 28);
@@ -159,7 +183,6 @@ public:
         autoRootBtn.setBounds (swNormalize.getX() - 10 - 92, cSample.getY() + 8, 92, 28);
         swLoop.setBounds (cLoop.getRight() - 12 - 44, cLoop.getY() + 8, 44, 28);
         swMono.setBounds (cGlide.getRight() - 12 - swMono.getIdealWidth(), cGlide.getY() + 8, swMono.getIdealWidth(), 28);
-        swPre.setBounds (cPre.getRight() - 12 - 44, cPre.getY() + 8, 44, 28);
 
         kHp.setTopLeftPosition (cPre.getX() + 12, cPre.getY() + 38);
         kLp.setTopLeftPosition (kHp.getRight(), cPre.getY() + 38);
@@ -200,12 +223,14 @@ private:
     const int idx;
 
     WaveformView wave;
+    static constexpr int kViewW = 124;
+    SegmentedChoice segView { juce::StringArray { "Wave", "Spec" } };      // Waveform / Spectrogram
     TonalButton autoRootBtn { "Auto Root" };
     Knob kRoot, kPitch, kFine, kVolume, kStart, kVel;
     Knob kA, kD, kS, kR;
     Knob kXfade, kVibRate, kVibDepth, kVibDelay, kGlide, kBend, kHp, kLp, kDenoise, kFormant;
     Knob kUniVoices, kUniDetune;
-    ToggleSwitch swNormalize, swFormant, swSpeed, swFlatten, swLoop, swMono, swPre, swOn;
+    ToggleSwitch swNormalize, swFormant, swSpeed, swFlatten, swLoop, swMono, swOn;
     FilterView filterView;
 
     juce::Rectangle<int> cSample, cEnv, cPlay, cLoop, cVib, cGlide, cUni, cPre;

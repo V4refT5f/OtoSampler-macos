@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "PluginEditor.h"
+#include "Media/VideoAudio.h"
 
 using namespace oto;
 using namespace oto::ui;
@@ -12,6 +13,7 @@ OtoEditor::OtoEditor (OtoProcessor& p)
         oto::ui::isDark() = ui.dark;
         oto::ui::accentHue() = ui.hue;
         oto::ui::animationsEnabled() = ui.animations;
+        oto::ui::spectrogramView() = ui.spectrogram;
         startW = ui.width; startH = ui.height;
         // the keyboard always starts hidden. A height saved by the previous version with the keyboard shown is converted
         if (ui.keyboardKnown && ui.keyboard)
@@ -47,6 +49,24 @@ OtoEditor::OtoEditor (OtoProcessor& p)
     bar.onAdd = [this] { menu.hide(); doAdd(); };
     menu.onPick = [this] (int id)
     {
+        if (id >= 300 && id < 310)      // context menu of a value box
+        {
+            if (auto* box = dynamic_cast<oto::ui::ValueBox*> (ctxText.getComponent()))
+            {
+                box->newTransaction();
+                switch (id - 300)
+                {
+                    case 0: box->cutToClipboard();       break;
+                    case 1: box->copyToClipboard();      break;
+                    case 2: box->pasteFromClipboard();   break;
+                    case 3: box->insertTextAtCaret ({}); break;
+                    case 4: box->selectAll();            break;
+                    case 5: box->undo();                 break;
+                    default: box->redo();                break;
+                }
+            }
+            return;
+        }
         enum { kCopy = 1, kPaste, kDuplicate, kDelete, kToggle };
         switch (id)
         {
@@ -93,7 +113,7 @@ void OtoEditor::saveUi()
 {
     // the height is stored as it would be without the keyboard, because the editor always starts without it
     const int h = kbVisible ? (int) std::lround ((double) getHeight() * kBaseH / (double) baseH()) : getHeight();
-    oto::saveUiSettings ({ oto::ui::isDark(), oto::ui::accentHue(), oto::ui::animationsEnabled(), getWidth(), h, false, true });
+    oto::saveUiSettings ({ oto::ui::isDark(), oto::ui::accentHue(), oto::ui::animationsEnabled(), getWidth(), h, false, true, oto::ui::spectrogramView() });
 }
 
 void OtoEditor::togglePanel()
@@ -107,10 +127,15 @@ void OtoEditor::togglePanel()
 void OtoEditor::mouseDown (const juce::MouseEvent& e)
 {
     // clicking anywhere in the editor (except in a text box) gives it the keyboard focus, so the shortcuts work
-    if (isParentOf (e.eventComponent) && dynamic_cast<juce::TextEditor*> (e.eventComponent) == nullptr)
+    // A knob opens its value box in its own mouseDown, which runs before this listener: do not take the focus back from it
+    auto* typing = dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent());
+    const bool boxOfClicked = typing != nullptr && typing->getParentComponent() == e.eventComponent;
+    const bool textMenuClick = e.eventComponent == &menu && menu.isForTextBox();   // the value box keeps the focus
+    if (! boxOfClicked && ! textMenuClick && isParentOf (e.eventComponent) && dynamic_cast<juce::TextEditor*> (e.eventComponent) == nullptr)
         if (! hasKeyboardFocus (false)) grabKeyboardFocus();
 
-    if (menu.isVisible() && e.eventComponent != &menu && ! menu.isParentOf (e.eventComponent) && e.eventComponent != &bar)
+    const bool openedByThisClick = e.mods.isPopupMenu() && juce::Time::getMillisecondCounter() - menuShownMs < 150;
+    if (menu.isVisible() && ! openedByThisClick && e.eventComponent != &menu && ! menu.isParentOf (e.eventComponent) && e.eventComponent != &bar)
         menu.hide();
 
     if (! panel.isVisible()) return;
@@ -353,6 +378,48 @@ void OtoEditor::showOscMenu (int index, juce::Point<int> posInBar)
                  M::entry (kDelete, "Delete", "Del", count > 1) });
 }
 
+// Right click in the value box of a knob: same menu UI as the OSC tabs
+void OtoEditor::showTextMenu (juce::TextEditor& box, juce::Point<int> pos)
+{
+    ctxText = &box;
+    menuShownMs = juce::Time::getMillisecondCounter();
+    const bool selected = ! box.getHighlightedRegion().isEmpty();
+#if JUCE_MAC
+    const juce::String mod = "Cmd+";
+#else
+    const juce::String mod = "Ctrl+";
+#endif
+    using M = oto::ui::OscMenu;
+    menu.show (canvas.getLocalBounds(), canvas.getLocalPoint (&box, pos),
+               { M::entry (300, "Cut", mod + "X", selected),
+                 M::entry (301, "Copy", mod + "C", selected),
+                 M::entry (302, "Paste", mod + "V", juce::SystemClipboard::getTextFromClipboard().isNotEmpty()),
+                 M::entry (303, "Delete", "Del", selected),
+                 M::divider(),
+                 M::entry (304, "Select All", mod + "A", box.getTotalNumChars() > 0),
+                 M::divider(),
+                 M::entry (305, "Undo", mod + "Z", true),
+                 M::entry (306, "Redo", mod + "Y", true) },
+               false);
+}
+
+// Up / Down / Return / Escape drive the menu; any other key closes it and is typed as usual
+bool OtoEditor::textMenuKey (const juce::KeyPress& k)
+{
+    if (! menu.isOpen() || ! menu.isForTextBox()) return false;
+    if (k == juce::KeyPress::escapeKey || k == juce::KeyPress::upKey || k == juce::KeyPress::downKey
+        || k == juce::KeyPress::returnKey)
+        return menu.keyPressed (k);
+    menu.hide();
+    return false;
+}
+
+void OtoEditor::hideTextMenu()
+{
+    if (menu.isForTextBox()) menu.hide();
+    ctxText = nullptr;
+}
+
 void OtoEditor::timerCallback()
 {
     const int count = proc.getOscCount();
@@ -412,7 +479,7 @@ void OtoEditor::toggleTheme()
 bool OtoEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
-        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;mp3;ogg")) return true;
+        if (isSampleFile (juce::File (f))) return true;
     return false;
 }
 
@@ -420,7 +487,7 @@ bool OtoEditor::isInterestedInFileDrag (const juce::StringArray& files)
 void OtoEditor::filesDropped (const juce::StringArray& files, int, int)
 {
     for (auto& f : files)
-        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;mp3;ogg")) { pages[(size_t) selected]->loadFile (juce::File (f)); break; }
+        if (isSampleFile (juce::File (f))) { pages[(size_t) selected]->loadFile (juce::File (f)); break; }
 }
 
 void OtoEditor::resized()

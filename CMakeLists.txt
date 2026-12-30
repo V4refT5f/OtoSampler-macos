@@ -5,7 +5,12 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 
-project(OtoSampler VERSION 2.4.0 LANGUAGES C CXX)
+project(OtoSampler VERSION 2.5.0 LANGUAGES C CXX)
+
+# CMake 4.x no longer accepts projects that ask for a policy version below 3.5 (some JUCE dependencies do)
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -84,6 +89,9 @@ target_sources(OtoSampler PRIVATE
     Source/Dsp/PitchAnalyzer.cpp
     Source/Dsp/Voice.h
     Source/Dsp/Voice.cpp
+    Source/Media/MfDecode.h
+    Source/Media/MfDecode.cpp
+    Source/Media/VideoAudio.h
     Source/UI/Theme.h
     Source/UI/Widgets.h
     Source/UI/WaveformView.h
@@ -108,6 +116,14 @@ target_compile_definitions(OtoSampler PUBLIC
 target_compile_options(OtoSampler PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/utf-8 /permissive- /MP>
 )
+
+# Video files: the sound is decoded with Windows Media Foundation on Windows, AVFoundation on macOS
+if(WIN32)
+    target_link_libraries(OtoSampler PRIVATE mfplat mfreadwrite mfuuid ole32)
+elseif(APPLE)
+    target_sources(OtoSampler PRIVATE Source/Media/MacDecode.h Source/Media/MacDecode.mm)
+    target_link_libraries(OtoSampler PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework Foundation")
+endif()
 
 target_link_libraries(OtoSampler
     PRIVATE

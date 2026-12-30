@@ -107,7 +107,7 @@ private:
     std::atomic<float> *pOscOn, *pVolume, *pPitch, *pFine, *pRoot, *pNormalize, *pStart, *pVelocity,
         *pLoopOn, *pLoopStart, *pLoopEnd, *pLoopXfade, *pFormant, *pFormantShift, *pSpeed, *pFlatten, *pDenoise,
         *pAttack, *pDecay, *pSustain, *pRelease, *pVibRate, *pVibDepth, *pVibDelay,
-        *pGlide, *pMono, *pBend, *pPreOn, *pPreHp, *pPreLp, *pUniVoices, *pUniDetune;
+        *pGlide, *pMono, *pBend, *pPreOn, *pPreHp, *pPreLp, *pPreHpSlope, *pPreLpSlope, *pUniVoices, *pUniDetune;
 
     // published sample (the audio thread reads the raw pointer only)
     mutable juce::CriticalSection lock;
